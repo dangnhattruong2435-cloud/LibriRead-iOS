@@ -10,6 +10,9 @@ final class BookStore: ObservableObject {
     @Published var vocabCards: [VocabCard] = []
     @Published var settings: ReaderSettings = ReaderSettings()
 
+    /// Gọi sau khi vị trí đọc thay đổi (CloudSync dùng để đẩy tiến độ lên cloud)
+    var onPositionSaved: ((BookItem) -> Void)?
+
     private let booksKey = "libriread_ios_books_v2"
     private let collectionsKey = "libriread_ios_collections_v2"
     private let bookmarksKey = "libriread_ios_bookmarks_v2"
@@ -241,6 +244,25 @@ final class BookStore: ObservableObject {
         books[idx].currentParagraph = max(0, paragraph)
         books[idx].status = (safeUnit + 1 >= safeTotal && safeTotal > 1) ? .finished : .reading
         books[idx].lastReadAt = Date()
+        UserDefaults.standard.set(Date().timeIntervalSince1970 * 1000, forKey: "libriread_pos_at_\(bookId.uuidString)")
+        save()
+        onPositionSaved?(books[idx])
+    }
+
+    func positionTimestamp(for bookId: UUID) -> Double {
+        UserDefaults.standard.double(forKey: "libriread_pos_at_\(bookId.uuidString)")
+    }
+
+    /// Áp dụng vị trí đọc đồng bộ từ máy khác (không đẩy ngược lại cloud)
+    func applyRemotePosition(bookId: UUID, unit: Int, paragraph: Int, updatedAt: Date) {
+        guard let idx = books.firstIndex(where: { $0.id == bookId }) else { return }
+        let safeTotal = max(1, books[idx].totalUnits)
+        let safeUnit = max(0, min(unit, safeTotal - 1))
+        books[idx].currentUnit = safeUnit
+        books[idx].currentParagraph = max(0, paragraph)
+        books[idx].status = (safeUnit + 1 >= safeTotal && safeTotal > 1) ? .finished : .reading
+        books[idx].lastReadAt = updatedAt
+        UserDefaults.standard.set(updatedAt.timeIntervalSince1970 * 1000, forKey: "libriread_pos_at_\(bookId.uuidString)")
         save()
     }
 

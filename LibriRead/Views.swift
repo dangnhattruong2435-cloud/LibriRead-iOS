@@ -715,12 +715,85 @@ struct NotesAndVocabView: View {
 struct SettingsView: View {
     @EnvironmentObject private var store: BookStore
     @EnvironmentObject private var tts: TtsManager
+    @EnvironmentObject private var sync: CloudSync
     @State private var showFontPicker = false
     @State private var fontMessage: String? = nil
+    @State private var authEmail = ""
+    @State private var authPassword = ""
+    @State private var authError: String? = nil
 
     var body: some View {
         NavigationStack {
             Form {
+                Section("Đồng bộ Android ↔ iOS (Gmail)") {
+                    if !sync.configured {
+                        Text("Chưa cấu hình Firebase: thiếu file GoogleService-Info.plist trong app.")
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                    } else if sync.signedIn {
+                        HStack {
+                            Image(systemName: "checkmark.icloud.fill").foregroundColor(.green)
+                            VStack(alignment: .leading) {
+                                Text("Đã đăng nhập").font(.subheadline.bold())
+                                Text(sync.email).font(.caption).foregroundColor(.secondary)
+                            }
+                        }
+                        if let last = sync.lastSyncAt {
+                            Text("Đồng bộ lần cuối: \(last.formatted(date: .abbreviated, time: .shortened))")
+                                .font(.caption).foregroundColor(.secondary)
+                        } else {
+                            Text("Đang chờ đồng bộ lần đầu…").font(.caption).foregroundColor(.secondary)
+                        }
+                        if let msg = sync.message {
+                            Text(msg).font(.caption).foregroundColor(.secondary)
+                        }
+                        HStack {
+                            Button(sync.busy ? "Đang đồng bộ…" : "Đồng bộ ngay") { sync.syncNow() }
+                                .disabled(sync.busy)
+                            Spacer()
+                            Button("Đăng xuất", role: .destructive) {
+                                authError = nil
+                                sync.signOut()
+                            }
+                        }
+                    } else {
+                        Text("Đăng nhập cùng 1 tài khoản Gmail trên Android và iOS để tiến độ đọc (chương/đoạn) tự đồng bộ giữa 2 máy.")
+                            .font(.footnote).foregroundColor(.secondary)
+                        TextField("Email (Gmail)", text: $authEmail)
+                            .keyboardType(.emailAddress)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        SecureField("Mật khẩu", text: $authPassword)
+                        if let err = authError {
+                            Text(err).font(.caption).foregroundColor(.red)
+                        }
+                        if let msg = sync.message {
+                            Text(msg).font(.caption).foregroundColor(.secondary)
+                        }
+                        HStack {
+                            Button(sync.busy ? "Đang đăng nhập…" : "Đăng nhập") {
+                                authError = nil
+                                sync.signIn(email: authEmail, password: authPassword) { err in
+                                    authError = err
+                                    if err == nil { authPassword = "" }
+                                }
+                            }
+                            .disabled(sync.busy)
+                            Spacer()
+                            Button("Tạo tài khoản") {
+                                authError = nil
+                                sync.register(email: authEmail, password: authPassword) { err in
+                                    authError = err
+                                    if err == nil { authPassword = "" }
+                                }
+                            }
+                            .disabled(sync.busy)
+                        }
+                        Text("Lần đầu: bấm “Tạo tài khoản” với Gmail của bạn và đặt mật khẩu (tối thiểu 6 ký tự). Máy còn lại chỉ cần Đăng nhập bằng đúng email + mật khẩu đó.")
+                            .font(.caption2).foregroundColor(.secondary)
+                    }
+                }
+
                 Section("Giao diện & Màu sắc") {
                     HStack(spacing: 10) {
                         ForEach(0..<AppAccents.palette.count, id: \.self) { idx in
