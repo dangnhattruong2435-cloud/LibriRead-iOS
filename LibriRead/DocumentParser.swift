@@ -32,7 +32,8 @@ enum IosDocumentParser {
         if let s = String(data: data, encoding: .utf16) { return s }
         if let s = String(data: data, encoding: .utf16LittleEndian) { return s }
         if let s = String(data: data, encoding: .utf16BigEndian) { return s }
-        if let s = String(data: data, encoding: .windowsCP1258) { return s }
+        let cp1258 = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.windowsVietnamese.rawValue)))
+        if let s = String(data: data, encoding: cp1258) { return s }
         if let s = String(data: data, encoding: .isoLatin1) { return s }
         return String(decoding: data, as: UTF8.self)
     }
