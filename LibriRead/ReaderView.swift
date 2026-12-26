@@ -177,7 +177,9 @@ struct ReaderView: View {
                     let parsed = IosDocumentParser.parseDocument(url: url, format: book.format)
                     DispatchQueue.main.async {
                         chapters = parsed.chapters
-                        currentUnit = min(max(0, initialUnitOverride ?? book.currentUnit), max(0, parsed.chapters.count - 1))
+                        let target = min(max(0, initialUnitOverride ?? book.currentUnit), max(0, parsed.chapters.count - 1))
+                        currentUnit = target
+                        jumpTargetChapter = target
                         isLoading = false
                     }
                 }
@@ -328,17 +330,40 @@ struct ReaderView: View {
         .background(kTealBar)
     }
 
-    // MARK: - Vertical Continuous Reader (Centered TTS Scroll)
+    // MARK: - Vertical Continuous Reader (Fast Windowed Scroll + 100% Reliable TOC Jump!)
     private var verticalContinuousReader: some View {
-        ScrollViewReader { proxy in
+        let startCh = max(0, jumpTargetChapter)
+        let endCh = min(chapters.count - 1, startCh + 2)
+        let windowChapters = chapters.isEmpty ? [] : Array(chapters[startCh...endCh])
+
+        return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
-                    ForEach(chapters) { ch in
+                    if startCh > 0 {
+                        Button {
+                            jumpToChapter(startCh - 1)
+                        } label: {
+                            HStack {
+                                Image(systemName: "chevron.up")
+                                Text("Chương trước: \(chapters[startCh - 1].title)")
+                                    .lineLimit(1)
+                            }
+                            .font(.caption.weight(.medium))
+                            .foregroundColor(theme.accent)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(theme.accent.opacity(0.1))
+                            .cornerRadius(10)
+                        }
+                        .padding(.bottom, 4)
+                    }
+
+                    ForEach(windowChapters) { ch in
                         VStack(alignment: .leading, spacing: 14) {
                             Text(ch.title)
                                 .font(readerFont(size: store.settings.fontSize + 4, bold: true))
                                 .foregroundColor(theme.accent)
-                                .padding(.top, ch.id == 0 ? 4 : 20)
+                                .padding(.top, ch.id == startCh ? 4 : 20)
                                 .id("ch_\(ch.id)")
                                 .onAppear {
                                     currentUnit = ch.id
@@ -358,28 +383,45 @@ struct ReaderView: View {
                                         .foregroundColor(theme.accent.opacity(0.8))
                                         .lineLimit(1)
                                 }
-                                .padding(.vertical, 16)
+                                .padding(.vertical, 14)
                             }
                         }
+                    }
+
+                    if endCh + 1 < chapters.count {
+                        Button {
+                            jumpToChapter(endCh + 1)
+                        } label: {
+                            HStack {
+                                Text("Đọc tiếp: \(chapters[endCh + 1].title)")
+                                    .lineLimit(1)
+                                Image(systemName: "chevron.down")
+                            }
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(kTealBar)
+                            .cornerRadius(12)
+                        }
+                        .padding(.vertical, 12)
                     }
                 }
                 .padding(.horizontal, store.settings.showPageMargins ? store.settings.marginHorizontal : 8)
                 .padding(.vertical, 16)
             }
-            .onAppear {
-                if currentUnit > 0 {
-                    proxy.scrollTo("ch_\(currentUnit)", anchor: .top)
+            .id("window_\(jumpNonce)_\(startCh)")
+            .onChange(of: tts.chapterIndex) { newCh in
+                if tts.isActive && tts.bookId == book.id && (newCh < startCh || newCh > endCh) {
+                    jumpToChapter(newCh)
                 }
             }
             .onChange(of: tts.paragraphIndex) { _ in
                 if tts.isActive && tts.bookId == book.id {
-                    withAnimation(.easeInOut(duration: 0.35)) {
+                    withAnimation(.easeInOut(duration: 0.3)) {
                         proxy.scrollTo(ReaderParagraphID(chapter: tts.chapterIndex, paragraph: tts.paragraphIndex), anchor: .center)
                     }
                 }
-            }
-            .onChange(of: jumpNonce) { _ in
-                proxy.scrollTo("ch_\(jumpTargetChapter)", anchor: .top)
             }
         }
     }

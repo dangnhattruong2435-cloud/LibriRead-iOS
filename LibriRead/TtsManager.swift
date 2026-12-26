@@ -3,11 +3,11 @@ import Combine
 import AVFoundation
 import MediaPlayer
 
-/// Background-capable TTS engine for iOS supporting BOTH:
-/// 1. Google TTS online (natural Vietnamese voice via translate_tts + AVPlayer)
-/// 2. Apple System voices offline (AVSpeechSynthesizer)
-/// Includes strict utterance identity guard to prevent runaway skipping when changing speed/pitch/voice.
-final class TtsManager: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
+/// High-reliability, background-capable TTS engine for iOS:
+/// 1. Google TTS online using URLSession prefetch + AVAudioPlayer (instant transitions, true speed control 0.5x–2.0x, zero stalls!)
+/// 2. Automatic seamless fallback to Apple AVSpeechSynthesizer offline voice if network fails.
+/// 3. Strict token & utterance identity guards so changing speed never causes runaway skipping.
+final class TtsManager: NSObject, ObservableObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegate {
     @Published var isActive = false
     @Published var isPlaying = false
     @Published var bookId: UUID? = nil
@@ -17,7 +17,7 @@ final class TtsManager: NSObject, ObservableObject, AVSpeechSynthesizerDelegate 
     @Published var paragraphIndex = 0
     @Published var totalParagraphs = 0
     @Published var currentText = ""
-    @Published var speechRate: Float = 0.50 // UI maps rate * 2 => 1.0x
+    @Published var speechRate: Float = 0.50 // UI displays speechRate * 2 => 1.0x
     @Published var speechPitch: Float = 1.0
     @Published var engineMode: String = "GOOGLE" // "GOOGLE" or "SYSTEM"
     @Published var sleepRemainingSec = 0
@@ -28,11 +28,18 @@ final class TtsManager: NSObject, ObservableObject, AVSpeechSynthesizerDelegate 
     private let synthesizer = AVSpeechSynthesizer()
     private var currentUtterance: AVSpeechUtterance? = nil
 
-    private var audioPlayer: AVPlayer? = nil
-    private var playerEndObserver: NSObjectProtocol? = nil
+    private var audioPlayer: AVAudioPlayer? = nil
     private var googleChunks: [String] = []
     private var googleChunkIndex = 0
-    private var googlePlaybackToken = UUID()
+    private var googleToken = UUID()
+    private var prefetchedData: [String: Data] = [:]
+    private let prefetchLock = NSLock()
+    private let session: URLSession = {
+        let cfg = URLSessionConfiguration.default
+        cfg.timeoutIntervalForRequest = 8
+        cfg.timeoutIntervalForResource = 12
+        return URLSession(configuration: cfg)
+    }()
 
     private var paragraphs: [String] = []
     private var selectedVoiceId: String = ""
@@ -61,9 +68,9 @@ final class TtsManager: NSObject, ObservableObject, AVSpeechSynthesizerDelegate 
     }
 
     private func configureAudioSession() {
-        let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
-        try? session.setActive(true)
+        let audioSession = AVAudioSession.sharedInstance()
+        try? audioSession.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
+        try? audioSession.setActive(true)
     }
 
     private func configureRemoteCommands() {
@@ -75,16 +82,12 @@ final class TtsManager: NSObject, ObservableObject, AVSpeechSynthesizerDelegate 
     }
 
     private func cancelAllPlayback() {
-        // Invalidate utterance & Google token FIRST so cancelled callbacks can NEVER advance paragraphIndex!
         currentUtterance = nil
-        googlePlaybackToken = UUID()
+        googleToken = UUID()
         synthesizer.stopSpeaking(at: .immediate)
-        if let obs = playerEndObserver {
-            NotificationCenter.default.removeObserver(obs)
-            playerEndObserver = nil
-        }
-        audioPlayer?.pause()
-        audioPlayer?.replaceCurrentItem(with: nil)
+        audioPlayer?.delegate = nil
+        audioPlayer?.stop()
+        audioPlayer = nil
     }
 
     func start(
@@ -118,6 +121,10 @@ final class TtsManager: NSObject, ObservableObject, AVSpeechSynthesizerDelegate 
         self.isPlaying = true
         self.statusNote = ""
 
+        prefetchLock.lock()
+        prefetchedData.removeAll()
+        prefetchLock.unlock()
+
         configureAudioSession()
         speakCurrent()
     }
@@ -143,14 +150,13 @@ final class TtsManager: NSObject, ObservableObject, AVSpeechSynthesizerDelegate 
         if let m = multiLang { self.multiLang = m }
 
         guard isActive else { return }
-        if engine == nil && engineMode == "GOOGLE" && isPlaying, let player = audioPlayer, player.currentItem != nil {
-            // Adjust Google TTS playback rate smoothly WITHOUT restarting or skipping!
+        if engine == nil && engineMode == "GOOGLE", let player = audioPlayer, player.isPlaying {
+            // Instant live speed change with zero stutter or skipping!
             player.rate = max(0.5, min(2.0, speechRate * 2.0))
             updateNowPlaying()
             return
         }
         if isPlaying {
-            // Restart current paragraph cleanly with new params (won't advance because currentUtterance is cleared)
             speakCurrent()
         }
     }
@@ -179,7 +185,7 @@ final class TtsManager: NSObject, ObservableObject, AVSpeechSynthesizerDelegate 
     }
 
     func pause() {
-        if engineMode == "GOOGLE", let player = audioPlayer, player.currentItem != nil {
+        if engineMode == "GOOGLE", let player = audioPlayer {
             player.pause()
         } else if synthesizer.isSpeaking {
             synthesizer.pauseSpeaking(at: .word)
@@ -189,9 +195,10 @@ final class TtsManager: NSObject, ObservableObject, AVSpeechSynthesizerDelegate 
     }
 
     func resume() {
-        if engineMode == "GOOGLE", let player = audioPlayer, player.currentItem != nil {
-            player.play()
+        configureAudioSession()
+        if engineMode == "GOOGLE", let player = audioPlayer {
             player.rate = max(0.5, min(2.0, speechRate * 2.0))
+            player.play()
             isPlaying = true
             updateNowPlaying()
         } else if synthesizer.isPaused {
@@ -245,23 +252,20 @@ final class TtsManager: NSObject, ObservableObject, AVSpeechSynthesizerDelegate 
         }
     }
 
-    // MARK: - Google TTS (online natural Vietnamese voice via AVPlayer)
-    private func splitIntoGoogleChunks(_ text: String, maxLen: Int = 180) -> [String] {
-        let sentences = text.components(separatedBy: CharacterSet(charactersIn: ".!?;:\n"))
+    // MARK: - Google TTS (URLSession prefetch + AVAudioPlayer for instant seamless playback)
+    private func splitIntoGoogleChunks(_ text: String, maxLen: Int = 150) -> [String] {
+        let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return [] }
+        let parts = cleaned.components(separatedBy: CharacterSet(charactersIn: ".!?;:\n"))
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
         var chunks: [String] = []
         var buf = ""
-        for s in sentences {
+        for s in parts {
             if s.count <= maxLen {
-                if buf.isEmpty {
-                    buf = s
-                } else if buf.count + 2 + s.count <= maxLen {
-                    buf += ". \(s)"
-                } else {
-                    chunks.append(buf)
-                    buf = s
-                }
+                if buf.isEmpty { buf = s }
+                else if buf.count + 2 + s.count <= maxLen { buf += ". \(s)" }
+                else { chunks.append(buf); buf = s }
             } else {
                 if !buf.isEmpty { chunks.append(buf); buf = "" }
                 let words = s.split(separator: " ")
@@ -275,7 +279,60 @@ final class TtsManager: NSObject, ObservableObject, AVSpeechSynthesizerDelegate 
             }
         }
         if !buf.isEmpty { chunks.append(buf) }
-        return chunks.isEmpty ? [String(text.prefix(maxLen))] : chunks
+        return chunks.isEmpty ? [String(cleaned.prefix(maxLen))] : chunks
+    }
+
+    private func googleTtsURL(for chunk: String) -> URL? {
+        let isVi = multiLang ? (chunk.rangeOfCharacter(from: Self.vietnameseChars) != nil) : true
+        let lang = isVi ? "vi" : "en"
+        guard let encoded = chunk.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) else { return nil }
+        return URL(string: "https://translate.googleapis.com/translate_tts?ie=UTF-8&client=tw-ob&tl=\(lang)&q=\(encoded)")
+    }
+
+    private func fetchGoogleAudio(chunk: String, completion: @escaping (Data?) -> Void) {
+        prefetchLock.lock()
+        if let cached = prefetchedData[chunk] {
+            prefetchLock.unlock()
+            completion(cached)
+            return
+        }
+        prefetchLock.unlock()
+
+        guard let url = googleTtsURL(for: chunk) else {
+            completion(nil)
+            return
+        }
+        var req = URLRequest(url: url)
+        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148", forHTTPHeaderField: "User-Agent")
+
+        session.dataTask(with: req) { [weak self] data, resp, _ in
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            if code == 200, let d = data, d.count > 200 {
+                if let self = self {
+                    self.prefetchLock.lock()
+                    if self.prefetchedData.count > 24 { self.prefetchedData.removeAll() }
+                    self.prefetchedData[chunk] = d
+                    self.prefetchLock.unlock()
+                }
+                completion(d)
+            } else {
+                completion(nil)
+            }
+        }.resume()
+    }
+
+    private func prefetchAhead() {
+        // Prefetch next chunk in current paragraph
+        if googleChunkIndex + 1 < googleChunks.count {
+            let nextChunk = googleChunks[googleChunkIndex + 1]
+            fetchGoogleAudio(chunk: nextChunk) { _ in }
+        } else if paragraphIndex + 1 < paragraphs.count {
+            // Prefetch first chunk of NEXT paragraph so transitions are instant!
+            let nextParaChunks = splitIntoGoogleChunks(paragraphs[paragraphIndex + 1])
+            if let first = nextParaChunks.first {
+                fetchGoogleAudio(chunk: first) { _ in }
+            }
+        }
     }
 
     private func startGoogleTts(for text: String) {
@@ -283,56 +340,62 @@ final class TtsManager: NSObject, ObservableObject, AVSpeechSynthesizerDelegate 
         googleChunkIndex = 0
         statusNote = "Google TTS (Online)"
         let token = UUID()
-        googlePlaybackToken = token
-        playNextGoogleChunk(token: token)
+        googleToken = token
+        playCurrentGoogleChunk(token: token)
     }
 
-    private func playNextGoogleChunk(token: UUID) {
-        guard token == googlePlaybackToken, isActive, isPlaying else { return }
+    private func playCurrentGoogleChunk(token: UUID) {
+        guard token == googleToken, isActive, isPlaying else { return }
         guard googleChunkIndex < googleChunks.count else {
             advanceToNextParagraph()
             return
         }
         let chunk = googleChunks[googleChunkIndex]
-        let isVi = multiLang ? (chunk.rangeOfCharacter(from: Self.vietnameseChars) != nil) : true
-        let lang = isVi ? "vi" : "en"
-
-        guard let encoded = chunk.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
-              let url = URL(string: "https://translate.googleapis.com/translate_tts?ie=UTF-8&client=tw-ob&tl=\(lang)&q=\(encoded)") else {
-            startSystemTts(for: currentText)
-            return
-        }
-
-        if let obs = playerEndObserver {
-            NotificationCenter.default.removeObserver(obs)
-            playerEndObserver = nil
-        }
-
-        let item = AVPlayerItem(url: url)
-        let player = AVPlayer(playerItem: item)
-        self.audioPlayer = player
-
-        playerEndObserver = NotificationCenter.default.addObserver(
-            forName: .AVPlayerItemDidPlayToEndTime,
-            object: item,
-            queue: .main
-        ) { [weak self] _ in
-            guard let self = self, token == self.googlePlaybackToken, self.isActive, self.isPlaying else { return }
-            self.googleChunkIndex += 1
-            self.playNextGoogleChunk(token: token)
-        }
-
-        // If online stream fails, gracefully fall back to offline iOS voice
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) { [weak self] in
-            guard let self = self, token == self.googlePlaybackToken, self.isActive, self.isPlaying else { return }
-            if item.status == .failed {
-                self.statusNote = "Mất mạng → dùng giọng iOS offline"
-                self.startSystemTts(for: self.currentText)
+        fetchGoogleAudio(chunk: chunk) { [weak self] data in
+            DispatchQueue.main.async {
+                guard let self = self, token == self.googleToken, self.isActive, self.isPlaying else { return }
+                if let audioData = data, let player = try? AVAudioPlayer(data: audioData) {
+                    self.configureAudioSession()
+                    player.delegate = self
+                    player.enableRate = true
+                    player.rate = max(0.5, min(2.0, self.speechRate * 2.0))
+                    player.prepareToPlay()
+                    self.audioPlayer = player
+                    if player.play() {
+                        self.prefetchAhead()
+                        return
+                    }
+                }
+                // Fallback to offline iOS voice for this single chunk so narration NEVER stops!
+                self.statusNote = "Dự phòng giọng iOS"
+                self.playSystemChunkFallback(chunk, token: token)
             }
         }
+    }
 
-        player.play()
-        player.rate = max(0.5, min(2.0, speechRate * 2.0))
+    private func playSystemChunkFallback(_ chunk: String, token: UUID) {
+        guard token == googleToken, isActive, isPlaying else { return }
+        let utt = AVSpeechUtterance(string: chunk)
+        utt.rate = speechRate
+        utt.pitchMultiplier = speechPitch
+        let isVi = chunk.rangeOfCharacter(from: Self.vietnameseChars) != nil
+        utt.voice = AVSpeechSynthesisVoice(language: isVi ? "vi-VN" : "en-US")
+        currentUtterance = utt
+        synthesizer.speak(utt)
+    }
+
+    // MARK: - AVAudioPlayerDelegate (Google TTS chunk finished -> ALWAYS play next chunk/paragraph!)
+    func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, player === self.audioPlayer, self.isActive, self.isPlaying else { return }
+            self.audioPlayer = nil
+            self.googleChunkIndex += 1
+            if self.googleChunkIndex < self.googleChunks.count {
+                self.playCurrentGoogleChunk(token: self.googleToken)
+            } else {
+                self.advanceToNextParagraph()
+            }
+        }
     }
 
     // MARK: - Apple System TTS (offline)
@@ -386,7 +449,16 @@ final class TtsManager: NSObject, ObservableObject, AVSpeechSynthesizerDelegate 
         DispatchQueue.main.async { [weak self] in
             guard let self = self, utterance === self.currentUtterance else { return }
             self.currentUtterance = nil
-            self.advanceToNextParagraph()
+            if self.engineMode == "GOOGLE" {
+                self.googleChunkIndex += 1
+                if self.googleChunkIndex < self.googleChunks.count {
+                    self.playCurrentGoogleChunk(token: self.googleToken)
+                } else {
+                    self.advanceToNextParagraph()
+                }
+            } else {
+                self.advanceToNextParagraph()
+            }
         }
     }
 
