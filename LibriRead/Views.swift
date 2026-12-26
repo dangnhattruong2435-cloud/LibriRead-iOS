@@ -143,8 +143,9 @@ struct LibraryView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 12) {
+            ZStack(alignment: .bottomTrailing) {
+                ScrollView {
+                    VStack(spacing: 12) {
                     // Continue Reading Hero Card
                     if searchText.isEmpty, statusFilter == "ALL", let hero = recentBook {
                         Button { onOpenBook(hero) } label: {
@@ -208,10 +209,17 @@ struct LibraryView: View {
                                 .foregroundColor(.secondary.opacity(0.5))
                             Text(store.books.isEmpty ? "Thư viện đang trống" : "Không tìm thấy sách phù hợp")
                                 .foregroundColor(.secondary)
-                            Text("Nhấn + để thêm PDF, EPUB, FB2, DOCX, TXT, MD, HTML, CBZ, ZIP")
+                            Text("Nhấn \"+ Thêm sách\" để chọn PDF, EPUB, FB2, DOCX, TXT, MD, HTML, CBZ, ZIP")
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                                 .multilineTextAlignment(.center)
+                            Button { showImporter = true } label: {
+                                Label("Thêm sách từ Tệp (Files)", systemImage: "plus.circle.fill")
+                                    .font(.subheadline.bold())
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(accent)
+                            .padding(.top, 6)
                         }
                         .padding(.vertical, 60)
                     } else if store.settings.gridViewEnabled {
@@ -230,30 +238,63 @@ struct LibraryView: View {
                     }
                 }
                 .padding(.horizontal, 16)
-                .padding(.vertical, 8)
+                .padding(.top, 8)
+                .padding(.bottom, 84)
             }
             .background(store.settings.amoledBlack && store.settings.theme.isDark ? Color.black : Color(.systemGroupedBackground))
+
+            // Prominent Floating "+ Thêm sách" button (matches Android APK)
+            Button { showImporter = true } label: {
+                HStack(spacing: 6) {
+                    if isImporting {
+                        ProgressView().tint(.white)
+                    } else {
+                        Image(systemName: "plus").font(.headline.bold())
+                    }
+                    Text(isImporting ? "Đang nhập..." : "Thêm sách")
+                        .font(.subheadline.bold())
+                }
+                .foregroundColor(.white)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .background(accent)
+                .clipShape(Capsule())
+                .shadow(color: Color.black.opacity(0.25), radius: 6, x: 0, y: 3)
+            }
+            .padding(.trailing, 18)
+            .padding(.bottom, 16)
+            }
             .searchable(text: $searchText, prompt: "Tìm tên sách, tác giả, định dạng...")
             .navigationTitle("LibriRead")
             .toolbar {
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button { showWebSheet = true } label: { Image(systemName: "globe") }
-                    Button {
-                        store.settings.gridViewEnabled.toggle()
-                        store.save()
-                    } label: {
-                        Image(systemName: store.settings.gridViewEnabled ? "list.bullet" : "square.grid.2x2")
-                    }
-                    Menu {
-                        Button("Đọc gần đây") { sortMode = "RECENT" }
-                        Button("Tên A–Z") { sortMode = "TITLE" }
-                        Button("Tiến độ") { sortMode = "PROGRESS" }
-                        Button("Mới thêm") { sortMode = "NEWEST" }
-                    } label: {
-                        Image(systemName: "arrow.up.arrow.down")
-                    }
+                ToolbarItem(placement: .topBarLeading) {
                     Button { showImporter = true } label: {
-                        if isImporting { ProgressView() } else { Image(systemName: "plus") }
+                        Label("Thêm", systemImage: "plus.circle.fill")
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Button { showImporter = true } label: { Label("Thêm sách từ Tệp (Files)", systemImage: "plus") }
+                        Button { showWebSheet = true } label: { Label("Lưu bài viết Web (URL)", systemImage: "globe") }
+                        Divider()
+                        Button {
+                            store.settings.gridViewEnabled.toggle()
+                            store.save()
+                        } label: {
+                            Label(
+                                store.settings.gridViewEnabled ? "Xem dạng danh sách" : "Xem dạng kệ sách",
+                                systemImage: store.settings.gridViewEnabled ? "list.bullet" : "square.grid.2x2"
+                            )
+                        }
+                        Divider()
+                        Menu("Sắp xếp") {
+                            Button("Đọc gần đây") { sortMode = "RECENT" }
+                            Button("Tên A–Z") { sortMode = "TITLE" }
+                            Button("Tiến độ") { sortMode = "PROGRESS" }
+                            Button("Mới thêm") { sortMode = "NEWEST" }
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
                     }
                 }
             }
