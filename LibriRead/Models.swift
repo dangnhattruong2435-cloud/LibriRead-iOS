@@ -338,6 +338,7 @@ struct ReaderSettings: Codable {
     var ttsRate: Float = 0.50
     var ttsPitch: Float = 1.0
     var ttsVoiceId: String = ""
+    var ttsEngine: String = "GOOGLE" // "GOOGLE" or "SYSTEM"
     var ttsMultiLang: Bool = true
     var translateTargetLang: String = "vi"
     var gridViewEnabled: Bool = false

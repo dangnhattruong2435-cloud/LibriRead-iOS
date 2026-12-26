@@ -781,7 +781,11 @@ struct SettingsView: View {
                 }
 
                 Section("Văn bản thành giọng nói (TTS)") {
-                    Picker("Giọng nói", selection: $store.settings.ttsVoiceId) {
+                    Picker("Bộ máy đọc", selection: $store.settings.ttsEngine) {
+                        Text("Google TTS (Tiếng Việt online)").tag("GOOGLE")
+                        Text("Giọng hệ thống iOS (Offline)").tag("SYSTEM")
+                    }
+                    Picker("Giọng iOS (khi dùng Offline)", selection: $store.settings.ttsVoiceId) {
                         Text("Mặc định (vi-VN)").tag("")
                         ForEach(tts.availableVoices, id: \.identifier) { v in
                             Text("\(v.name) (\(v.language))").tag(v.identifier)
@@ -820,6 +824,10 @@ struct SettingsView: View {
             .onChange(of: store.settings.ttsRate) { _ in store.save() }
             .onChange(of: store.settings.ttsPitch) { _ in store.save() }
             .onChange(of: store.settings.ttsVoiceId) { _ in store.save() }
+            .onChange(of: store.settings.ttsEngine) { newVal in
+                tts.updateParams(engine: newVal)
+                store.save()
+            }
             .onChange(of: store.settings.ttsMultiLang) { _ in store.save() }
             .onChange(of: store.settings.translateTargetLang) { _ in store.save() }
             .fileImporter(

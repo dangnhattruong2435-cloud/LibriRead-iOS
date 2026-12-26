@@ -17,6 +17,8 @@ struct ReaderView: View {
     @State private var cbzEntries: [String] = []
     @State private var isLoading = true
     @State private var currentUnit = 0
+    @State private var jumpNonce = 0
+    @State private var jumpTargetChapter = 0
     @State private var showChrome = true
     @State private var showToc = false
     @State private var showStyle = false
@@ -33,6 +35,14 @@ struct ReaderView: View {
         if book.format == .pdf { return max(1, IosDocumentParser.pdfPageCount(url: store.fileURL(for: book))) }
         if book.format == .cbz { return max(1, cbzEntries.count) }
         return max(1, chapters.count)
+    }
+
+    private func jumpToChapter(_ target: Int) {
+        let safe = min(max(0, target), max(0, totalUnits - 1))
+        currentUnit = safe
+        jumpTargetChapter = safe
+        jumpNonce += 1
+        store.updatePosition(bookId: book.id, unit: safe, total: totalUnits, paragraph: 0)
     }
 
     private func readerFont(size: CGFloat, bold: Bool = false) -> Font {
@@ -189,6 +199,7 @@ struct ReaderView: View {
                         rate: store.settings.ttsRate,
                         pitch: store.settings.ttsPitch,
                         voiceId: store.settings.ttsVoiceId,
+                        engine: store.settings.ttsEngine,
                         multiLang: store.settings.ttsMultiLang
                     )
                 } else {
@@ -224,6 +235,7 @@ struct ReaderView: View {
                                 rate: store.settings.ttsRate,
                                 pitch: store.settings.ttsPitch,
                                 voiceId: store.settings.ttsVoiceId,
+                                engine: store.settings.ttsEngine,
                                 multiLang: store.settings.ttsMultiLang
                             )
                             selectedPara = nil
@@ -293,6 +305,7 @@ struct ReaderView: View {
                             rate: store.settings.ttsRate,
                             pitch: store.settings.ttsPitch,
                             voiceId: store.settings.ttsVoiceId,
+                            engine: store.settings.ttsEngine,
                             multiLang: store.settings.ttsMultiLang
                         )
                         showTts = true
@@ -365,10 +378,8 @@ struct ReaderView: View {
                     }
                 }
             }
-            .onChange(of: currentUnit) { newVal in
-                if showToc {
-                    proxy.scrollTo("ch_\(newVal)", anchor: .top)
-                }
+            .onChange(of: jumpNonce) { _ in
+                proxy.scrollTo("ch_\(jumpTargetChapter)", anchor: .top)
             }
         }
     }
@@ -493,12 +504,12 @@ struct ReaderView: View {
         let pct = Int(Double(currentUnit + 1) / Double(totalUnits) * 100)
         return VStack(spacing: 2) {
             HStack {
-                Button { if currentUnit > 0 { currentUnit -= 1 } } label: {
+                Button { if currentUnit > 0 { jumpToChapter(currentUnit - 1) } } label: {
                     Image(systemName: "chevron.left").padding(4)
                 }
                 Text("\(currentUnit + 1) / \(totalUnits)  •  \(pct)%")
                     .font(.caption.bold())
-                Button { if currentUnit + 1 < totalUnits { currentUnit += 1 } } label: {
+                Button { if currentUnit + 1 < totalUnits { jumpToChapter(currentUnit + 1) } } label: {
                     Image(systemName: "chevron.right").padding(4)
                 }
                 Spacer()
@@ -512,7 +523,10 @@ struct ReaderView: View {
             Slider(
                 value: Binding(get: { Double(currentUnit) }, set: { currentUnit = Int($0) }),
                 in: 0...Double(max(1, totalUnits - 1)),
-                step: 1
+                step: 1,
+                onEditingChanged: { editing in
+                    if !editing { jumpToChapter(currentUnit) }
+                }
             )
             .tint(Color(hex: 0x4FD1E8))
         }
@@ -529,9 +543,10 @@ struct ReaderView: View {
                 if !chapters.isEmpty {
                     ForEach(chapters) { ch in
                         Button {
-                            currentUnit = ch.id
-                            store.updatePosition(bookId: book.id, unit: ch.id, total: chapters.count, paragraph: 0)
                             showToc = false
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                                jumpToChapter(ch.id)
+                            }
                         } label: {
                             HStack {
                                 Text("\(ch.id + 1)").font(.caption).foregroundColor(.secondary).frame(width: 34, alignment: .leading)
@@ -543,7 +558,10 @@ struct ReaderView: View {
                     }
                 } else {
                     ForEach(0..<totalUnits, id: \.self) { idx in
-                        Button("Trang \(idx + 1)") { currentUnit = idx; showToc = false }
+                        Button("Trang \(idx + 1)") {
+                            showToc = false
+                            jumpToChapter(idx)
+                        }
                     }
                 }
             }
@@ -691,15 +709,31 @@ struct ReaderView: View {
                 }
 
                 Menu {
+                    Button {
+                        store.settings.ttsEngine = "GOOGLE"
+                        tts.updateParams(engine: "GOOGLE")
+                        store.save()
+                    } label: {
+                        Label("Google TTS (Online, tự nhiên)", systemImage: store.settings.ttsEngine == "GOOGLE" ? "checkmark" : "globe")
+                    }
+                    Button {
+                        store.settings.ttsEngine = "SYSTEM"
+                        tts.updateParams(engine: "SYSTEM")
+                        store.save()
+                    } label: {
+                        Label("Giọng iOS (Offline)", systemImage: store.settings.ttsEngine == "SYSTEM" ? "checkmark" : "iphone")
+                    }
+                    Divider()
                     ForEach(tts.availableVoices.prefix(15), id: \.identifier) { v in
                         Button("\(v.name) (\(v.language))") {
+                            store.settings.ttsEngine = "SYSTEM"
                             store.settings.ttsVoiceId = v.identifier
-                            tts.updateParams(voiceId: v.identifier)
+                            tts.updateParams(voiceId: v.identifier, engine: "SYSTEM")
                             store.save()
                         }
                     }
                 } label: {
-                    quickTile(icon: "waveform", label: "Giọng nói")
+                    quickTile(icon: "waveform", label: store.settings.ttsEngine == "GOOGLE" ? "Google TTS" : "Giọng iOS")
                 }
 
                 Menu {
