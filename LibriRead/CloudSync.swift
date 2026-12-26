@@ -5,9 +5,14 @@ import FirebaseCore
 import FirebaseAuth
 import FirebaseFirestore
 
+extension Notification.Name {
+    static let libriReadOpenBook = Notification.Name("libriReadOpenBook")
+}
+
 /// Đồng bộ tiến độ đọc giữa Android & iOS qua Firebase (Auth + Firestore).
-/// Dữ liệu: users/{uid}/progress/{bookKey} = { title, format, currentUnit, currentParagraph, totalUnits, updatedAt }
-/// bookKey = 12 byte đầu SHA-256 của "title chuẩn hoá|FORMAT" (giống hệt nhau trên Android & iOS).
+/// Dữ liệu: users/{uid}/progress/{docId} = { title, format, currentUnit, currentParagraph, totalUnits, updatedAt, fileHash }
+/// docId ưu tiên = 12 byte đầu SHA-256 của NỘI DUNG file sách (giống hệt nhau trên Android & iOS dù tên file khác),
+/// fallback = SHA-256 của "title chuẩn hoá|FORMAT".
 final class CloudSync: ObservableObject {
     @Published var configured: Bool = false
     @Published var signedIn: Bool = false
@@ -21,6 +26,7 @@ final class CloudSync: ObservableObject {
     private var listeningUid: String?
     private var pushWorkItems: [String: DispatchWorkItem] = [:]
     private var pushedLocalKeys = Set<String>()
+    private var hashCache: [UUID: String] = [:]
 
     private let lastSyncKey = "libriread_sync_last"
 
@@ -123,9 +129,33 @@ final class CloudSync: ObservableObject {
                 self.message = "Lỗi đồng bộ: \(err.localizedDescription)"
                 return
             }
-            let docs = (snap?.documents ?? []).compactMap { $0.data() }
+            let docs: [(String, [String: Any])] = (snap?.documents ?? []).compactMap { d in
+                guard let data = d.data() else { return nil }
+                return (d.documentID, data)
+            }
             self.applySnapshot(docs)
             self.message = "Đã đồng bộ"
+        }
+    }
+
+    // MARK: - Mở file chia sẻ từ app khác (Share Sheet / Open In / AirDrop)
+
+    func importOpenedFile(_ url: URL) {
+        guard let store = store else { return }
+        let didAccess = url.startAccessingSecurityScopedResource()
+        defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
+
+        let incomingHash = Self.computeFileHash(url)
+        if !incomingHash.isEmpty,
+           let existing = store.books.first(where: { fileHash(for: $0) == incomingHash }) {
+            NotificationCenter.default.post(name: .libriReadOpenBook, object: existing)
+            return
+        }
+        do {
+            let book = try store.importFile(from: url)
+            NotificationCenter.default.post(name: .libriReadOpenBook, object: book)
+        } catch {
+            message = "Không mở được file: \(error.localizedDescription)"
         }
     }
 
@@ -139,7 +169,11 @@ final class CloudSync: ObservableObject {
         let col = Firestore.firestore().collection("users").document(uid).collection("progress")
         listener = col.addSnapshotListener { [weak self] snapshot, _ in
             guard let self = self, let snapshot = snapshot else { return }
-            self.applySnapshot(snapshot.documents.compactMap { $0.data() })
+            let docs: [(String, [String: Any])] = snapshot.documents.compactMap { d in
+                guard let data = d.data() else { return nil }
+                return (d.documentID, data)
+            }
+            self.applySnapshot(docs)
         }
     }
 
@@ -149,26 +183,34 @@ final class CloudSync: ObservableObject {
         listeningUid = nil
     }
 
-    private func applySnapshot(_ docs: [[String: Any]]) {
+    private func applySnapshot(_ docs: [(String, [String: Any])]) {
         guard let store = store else { return }
-        var remoteKeys = Set<String>()
+        let books = store.books
+        var byHash: [String: BookItem] = [:]
+        for b in books {
+            let h = fileHash(for: b)
+            if !h.isEmpty && byHash[h] == nil { byHash[h] = b }
+        }
+        var matchedIds = Set<UUID>()
         var applied = false
 
-        for data in docs {
+        for (docId, data) in docs {
             guard let title = data["title"] as? String, !title.isEmpty else { continue }
             let format = ((data["format"] as? String) ?? "").uppercased()
             let remoteUnit = (data["currentUnit"] as? NSNumber)?.intValue ?? 0
             let remotePara = (data["currentParagraph"] as? NSNumber)?.intValue ?? 0
             let remoteTs = (data["updatedAt"] as? NSNumber)?.doubleValue ?? 0
-            let key = Self.bookKey(title: title, format: format)
-            remoteKeys.insert(key)
+            let remoteHash = (data["fileHash"] as? String) ?? ""
 
-            let local = store.books.first(where: { Self.bookKey(title: $0.title, format: $0.format.rawValue) == key })
-                ?? store.books.first(where: {
+            // Ưu tiên khớp theo hash nội dung file; fallback theo tên sách/định dạng
+            let local = (remoteHash.isEmpty ? nil : byHash[remoteHash])
+                ?? books.first(where: { Self.bookKey(title: $0.title, format: $0.format.rawValue) == Self.bookKey(title: title, format: format) })
+                ?? books.first(where: {
                     Self.normalizedTitle($0.title) == Self.normalizedTitle(title)
                         && $0.format.rawValue.uppercased() == format
                 })
             guard let book = local else { continue }
+            matchedIds.insert(book.id)
             let localTs = store.positionTimestamp(for: book.id)
             if remoteTs > localTs + 1 {
                 store.applyRemotePosition(
@@ -179,15 +221,16 @@ final class CloudSync: ObservableObject {
                 )
                 applied = true
             } else if remoteTs < localTs - 1 {
-                pushBook(book, timestamp: localTs)
+                if pushedLocalKeys.insert(docId).inserted {
+                    pushBook(book, timestamp: localTs)
+                }
             }
         }
 
         // Sách đã đọc trên máy này nhưng chưa có trên cloud -> đẩy lên
-        for b in store.books {
+        for b in books {
             let ts = store.positionTimestamp(for: b.id)
-            let key = Self.bookKey(title: b.title, format: b.format.rawValue)
-            if ts > 0 && !remoteKeys.contains(key) && pushedLocalKeys.insert(key).inserted {
+            if ts > 0 && !matchedIds.contains(b.id) && pushedLocalKeys.insert(docId(for: b)).inserted {
                 pushBook(b, timestamp: ts)
             }
         }
@@ -201,7 +244,7 @@ final class CloudSync: ObservableObject {
 
     private func schedulePush(_ book: BookItem) {
         guard signedIn else { return }
-        let key = Self.bookKey(title: book.title, format: book.format.rawValue)
+        let key = book.id.uuidString
         pushWorkItems[key]?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self = self, let store = self.store else { return }
@@ -215,6 +258,8 @@ final class CloudSync: ObservableObject {
     private func pushBook(_ book: BookItem, timestamp: Double? = nil) {
         guard let uid = Auth.auth().currentUser?.uid else { return }
         let ts = timestamp ?? Date().timeIntervalSince1970 * 1000
+        let hash = fileHash(for: book)
+        let id = hash.isEmpty ? Self.bookKey(title: book.title, format: book.format.rawValue) : hash
         let data: [String: Any] = [
             "title": book.title,
             "format": book.format.rawValue,
@@ -222,13 +267,50 @@ final class CloudSync: ObservableObject {
             "currentParagraph": book.currentParagraph,
             "totalUnits": book.totalUnits,
             "updatedAt": ts,
-            "device": "ios"
+            "device": "ios",
+            "fileHash": hash
         ]
         Firestore.firestore().collection("users").document(uid).collection("progress")
-            .document(Self.bookKey(title: book.title, format: book.format.rawValue))
+            .document(id)
             .setData(data) { err in
                 if let err = err { print("CloudSync push error: \(err.localizedDescription)") }
             }
+    }
+
+    // MARK: - Hash nội dung file sách
+
+    private func docId(for book: BookItem) -> String {
+        let h = fileHash(for: book)
+        return h.isEmpty ? Self.bookKey(title: book.title, format: book.format.rawValue) : h
+    }
+
+    private func fileHash(for book: BookItem) -> String {
+        if let cached = hashCache[book.id] { return cached }
+        let key = "libriread_hash_\(book.id.uuidString)"
+        if let saved = UserDefaults.standard.string(forKey: key), !saved.isEmpty {
+            hashCache[book.id] = saved
+            return saved
+        }
+        guard let store = store else { return "" }
+        let h = Self.computeFileHash(store.fileURL(for: book))
+        if !h.isEmpty {
+            hashCache[book.id] = h
+            UserDefaults.standard.set(h, forKey: key)
+        }
+        return h
+    }
+
+    /// 12 byte đầu SHA-256 (hex) của nội dung file — giống hệt nhau trên Android & iOS.
+    static func computeFileHash(_ url: URL) -> String {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return "" }
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while true {
+            guard let chunk = try? handle.read(upToCount: 1 << 20), let data = chunk, !data.isEmpty else { break }
+            hasher.update(data: data)
+        }
+        let digest = hasher.finalize()
+        return digest.prefix(12).map { String(format: "%02x", $0) }.joined()
     }
 
     private static func friendly(_ error: Error) -> String {

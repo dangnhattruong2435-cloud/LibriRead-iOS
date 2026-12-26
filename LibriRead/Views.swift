@@ -57,6 +57,13 @@ struct ContentView: View {
                 overrideUnit = nil
             })
         }
+        .onReceive(NotificationCenter.default.publisher(for: .libriReadOpenBook)) { note in
+            if let book = note.object as? BookItem {
+                let fresh = store.books.first(where: { $0.id == book.id }) ?? book
+                overrideUnit = nil
+                selectedBook = fresh
+            }
+        }
     }
 }
 

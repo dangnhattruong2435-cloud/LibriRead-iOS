@@ -48,6 +48,7 @@ targets:
         UILaunchScreen: {}
         CFBundleDocumentTypes:
           - CFBundleTypeName: Supported Books
+            CFBundleTypeRole: Viewer
             LSHandlerRank: Alternate
             LSItemContentTypes:
               - com.adobe.pdf
@@ -56,5 +57,25 @@ targets:
               - public.html
               - public.rtf
               - public.xml
+              - public.data
               - org.openxmlformats.wordprocessingml.document
               - public.zip-archive
+              - net.daringfireball.markdown
+              - com.libriread.fb2
+              - com.libriread.cbz
+        UTImportedTypeDeclarations:
+          - UTTypeIdentifier: com.libriread.fb2
+            UTTypeDescription: FictionBook
+            UTTypeConformsTo:
+              - public.data
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - fb2
+          - UTTypeIdentifier: com.libriread.cbz
+            UTTypeDescription: Comic Book ZIP
+            UTTypeConformsTo:
+              - public.zip-archive
+              - public.data
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - cbz

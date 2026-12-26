@@ -24,6 +24,9 @@ struct LibriReadApp: App {
                 .environmentObject(tts)
                 .environmentObject(sync)
                 .preferredColorScheme(store.settings.theme.isDark ? .dark : .light)
+                .onOpenURL { url in
+                    sync.importOpenedFile(url)
+                }
         }
     }
 }
