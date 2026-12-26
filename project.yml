@@ -37,3 +37,15 @@ targets:
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
         UILaunchScreen: {}
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Supported Books
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - com.adobe.pdf
+              - org.idpf.epub-container
+              - public.plain-text
+              - public.html
+              - public.rtf
+              - public.xml
+              - org.openxmlformats.wordprocessingml.document
+              - public.zip-archive

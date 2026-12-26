@@ -8,6 +8,7 @@ enum BookFormat: String, Codable, CaseIterable {
     case epub = "EPUB"
     case fb2 = "FB2"
     case docx = "DOCX"
+    case rtf = "RTF"
     case txt = "TXT"
     case md = "MD"
     case html = "HTML"
@@ -19,9 +20,10 @@ enum BookFormat: String, Codable, CaseIterable {
         case "epub": return .epub
         case "fb2": return .fb2
         case "docx": return .docx
-        case "txt": return .txt
+        case "rtf": return .rtf
+        case "txt", "log", "csv", "srt", "json": return .txt
         case "md", "markdown": return .md
-        case "html", "htm": return .html
+        case "html", "htm", "xhtml", "xml": return .html
         case "cbz": return .cbz
         default: return nil
         }
@@ -33,6 +35,7 @@ enum BookFormat: String, Codable, CaseIterable {
         case .epub: return Color(hex: 0x1565C0)
         case .fb2: return Color(hex: 0x00838F)
         case .docx: return Color(hex: 0x283593)
+        case .rtf: return Color(hex: 0x5D4037)
         case .txt: return Color(hex: 0x455A64)
         case .md: return Color(hex: 0x00695C)
         case .html: return Color(hex: 0xE65100)
@@ -335,7 +338,7 @@ struct ReaderSettings: Codable {
     var readingRuler: Bool = false
     var horizontalPaging: Bool = false
     var rsvpWpm: Int = 260
-    var ttsRate: Float = 0.50
+    var ttsRate: Float = 1.0 // Direct multiplier: 0.5x – 2.5x
     var ttsPitch: Float = 1.0
     var ttsVoiceId: String = ""
     var ttsEngine: String = "GOOGLE" // "GOOGLE" or "SYSTEM"

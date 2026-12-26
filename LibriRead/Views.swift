@@ -209,7 +209,7 @@ struct LibraryView: View {
                                 .foregroundColor(.secondary.opacity(0.5))
                             Text(store.books.isEmpty ? "Thư viện đang trống" : "Không tìm thấy sách phù hợp")
                                 .foregroundColor(.secondary)
-                            Text("Nhấn \"+ Thêm sách\" để chọn PDF, EPUB, FB2, DOCX, TXT, MD, HTML, CBZ, ZIP")
+                            Text("Nhấn \"+ Thêm sách\" để chọn PDF, EPUB, FB2, DOCX, RTF, TXT, MD, HTML, CBZ, ZIP, SRT...")
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                                 .multilineTextAlignment(.center)
@@ -792,8 +792,8 @@ struct SettingsView: View {
                         }
                     }
                     VStack(alignment: .leading) {
-                        Text("Tốc độ đọc: \(String(format: "%.2f", store.settings.ttsRate * 2))x")
-                        Slider(value: $store.settings.ttsRate, in: 0.30...0.75)
+                        Text("Tốc độ đọc: \(String(format: "%.2f", store.settings.ttsRate))x")
+                        Slider(value: $store.settings.ttsRate, in: 0.5...2.5, step: 0.05)
                     }
                     VStack(alignment: .leading) {
                         Text("Cao độ giọng: \(String(format: "%.2f", store.settings.ttsPitch))x")
@@ -821,7 +821,10 @@ struct SettingsView: View {
             .onChange(of: store.settings.horizontalPaging) { _ in store.save() }
             .onChange(of: store.settings.bionicReading) { _ in store.save() }
             .onChange(of: store.settings.keepScreenOn) { _ in store.save() }
-            .onChange(of: store.settings.ttsRate) { _ in store.save() }
+            .onChange(of: store.settings.ttsRate) { newVal in
+                tts.updateParams(rate: newVal)
+                store.save()
+            }
             .onChange(of: store.settings.ttsPitch) { _ in store.save() }
             .onChange(of: store.settings.ttsVoiceId) { _ in store.save() }
             .onChange(of: store.settings.ttsEngine) { newVal in

@@ -17,7 +17,7 @@ final class TtsManager: NSObject, ObservableObject, AVSpeechSynthesizerDelegate,
     @Published var paragraphIndex = 0
     @Published var totalParagraphs = 0
     @Published var currentText = ""
-    @Published var speechRate: Float = 0.50 // UI displays speechRate * 2 => 1.0x
+    @Published var speechRate: Float = 1.0 // Direct multiplier: 0.5x – 2.5x
     @Published var speechPitch: Float = 1.0
     @Published var engineMode: String = "GOOGLE" // "GOOGLE" or "SYSTEM"
     @Published var sleepRemainingSec = 0
@@ -28,6 +28,10 @@ final class TtsManager: NSObject, ObservableObject, AVSpeechSynthesizerDelegate,
     private let synthesizer = AVSpeechSynthesizer()
     private var currentUtterance: AVSpeechUtterance? = nil
 
+    private let audioEngine = AVAudioEngine()
+    private let playerNode = AVAudioPlayerNode()
+    private let timePitchNode = AVAudioUnitTimePitch()
+    private var isEngineConfigured = false
     private var audioPlayer: AVAudioPlayer? = nil
     private var googleChunks: [String] = []
     private var googleChunkIndex = 0
@@ -81,13 +85,30 @@ final class TtsManager: NSObject, ObservableObject, AVSpeechSynthesizerDelegate,
         center.previousTrackCommand.addTarget { [weak self] _ in self?.move(delta: -1); return .success }
     }
 
+    private func setupAudioEngineIfNeeded() {
+        guard !isEngineConfigured else { return }
+        audioEngine.attach(playerNode)
+        audioEngine.attach(timePitchNode)
+        audioEngine.connect(playerNode, to: timePitchNode, format: nil)
+        audioEngine.connect(timePitchNode, to: audioEngine.mainMixerNode, format: nil)
+        isEngineConfigured = true
+    }
+
     private func cancelAllPlayback() {
         currentUtterance = nil
         googleToken = UUID()
         synthesizer.stopSpeaking(at: .immediate)
+        playerNode.stop()
         audioPlayer?.delegate = nil
         audioPlayer?.stop()
         audioPlayer = nil
+    }
+
+    private func avSpeechRate(from speed: Float) -> Float {
+        // Maps 0.5x–2.5x smoothly to AVSpeechUtterance range (~0.35–0.76)
+        let s = max(0.5, min(2.5, speed))
+        if s <= 1.0 { return 0.35 + (s - 0.5) * 0.30 }
+        return min(0.78, 0.50 + (s - 1.0) * 0.18)
     }
 
     func start(
@@ -112,7 +133,7 @@ final class TtsManager: NSObject, ObservableObject, AVSpeechSynthesizerDelegate,
         self.chapterIndex = chapterIndex
         self.totalParagraphs = self.paragraphs.count
         self.paragraphIndex = min(max(0, startIndex), self.paragraphs.count - 1)
-        self.speechRate = min(max(0.30, rate), 0.75)
+        self.speechRate = min(max(0.5, rate), 2.5)
         self.speechPitch = min(max(0.7, pitch), 1.4)
         self.selectedVoiceId = voiceId
         self.engineMode = engine
@@ -143,18 +164,26 @@ final class TtsManager: NSObject, ObservableObject, AVSpeechSynthesizerDelegate,
     }
 
     func updateParams(rate: Float? = nil, pitch: Float? = nil, voiceId: String? = nil, engine: String? = nil, multiLang: Bool? = nil) {
-        if let r = rate { speechRate = min(max(0.30, r), 0.75) }
+        if let r = rate { speechRate = min(max(0.5, r), 2.5) }
         if let p = pitch { speechPitch = min(max(0.7, p), 1.4) }
         if let v = voiceId { selectedVoiceId = v }
         if let e = engine { engineMode = e }
         if let m = multiLang { self.multiLang = m }
 
         guard isActive else { return }
-        if engine == nil && engineMode == "GOOGLE", let player = audioPlayer, player.isPlaying {
-            // Instant live speed change with zero stutter or skipping!
-            player.rate = max(0.5, min(2.0, speechRate * 2.0))
-            updateNowPlaying()
-            return
+        if engine == nil && engineMode == "GOOGLE" {
+            // Instant live speed change up to 2.5x with zero stutter!
+            timePitchNode.rate = max(0.5, min(2.5, speechRate))
+            if let player = audioPlayer, player.isPlaying {
+                if speechRate <= 2.0 {
+                    player.rate = max(0.5, speechRate)
+                    updateNowPlaying()
+                    return
+                }
+            } else if playerNode.isPlaying {
+                updateNowPlaying()
+                return
+            }
         }
         if isPlaying {
             speakCurrent()
@@ -185,8 +214,9 @@ final class TtsManager: NSObject, ObservableObject, AVSpeechSynthesizerDelegate,
     }
 
     func pause() {
-        if engineMode == "GOOGLE", let player = audioPlayer {
-            player.pause()
+        if engineMode == "GOOGLE" {
+            playerNode.pause()
+            audioPlayer?.pause()
         } else if synthesizer.isSpeaking {
             synthesizer.pauseSpeaking(at: .word)
         }
@@ -196,11 +226,20 @@ final class TtsManager: NSObject, ObservableObject, AVSpeechSynthesizerDelegate,
 
     func resume() {
         configureAudioSession()
-        if engineMode == "GOOGLE", let player = audioPlayer {
-            player.rate = max(0.5, min(2.0, speechRate * 2.0))
-            player.play()
-            isPlaying = true
-            updateNowPlaying()
+        if engineMode == "GOOGLE" {
+            if let player = audioPlayer {
+                player.rate = max(0.5, min(2.0, speechRate))
+                player.play()
+                isPlaying = true
+                updateNowPlaying()
+            } else if isEngineConfigured && audioEngine.isRunning {
+                timePitchNode.rate = max(0.5, min(2.5, speechRate))
+                playerNode.play()
+                isPlaying = true
+                updateNowPlaying()
+            } else if isActive {
+                speakCurrent()
+            }
         } else if synthesizer.isPaused {
             synthesizer.continueSpeaking()
             isPlaying = true
@@ -344,6 +383,39 @@ final class TtsManager: NSObject, ObservableObject, AVSpeechSynthesizerDelegate,
         playCurrentGoogleChunk(token: token)
     }
 
+    private func playWithAudioEngine(data: Data, token: UUID) -> Bool {
+        let tmpURL = FileManager.default.temporaryDirectory.appendingPathComponent("libriread_tts_\(token.uuidString).mp3")
+        do {
+            try data.write(to: tmpURL, options: .atomic)
+            let file = try AVAudioFile(forReading: tmpURL)
+            setupAudioEngineIfNeeded()
+            configureAudioSession()
+            timePitchNode.rate = max(0.5, min(2.5, speechRate))
+            timePitchNode.pitch = (speechPitch - 1.0) * 600.0
+            if !audioEngine.isRunning {
+                try audioEngine.start()
+            }
+            playerNode.stop()
+            playerNode.scheduleFile(file, at: nil, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+                try? FileManager.default.removeItem(at: tmpURL)
+                DispatchQueue.main.async {
+                    guard let self = self, token == self.googleToken, self.isActive, self.isPlaying else { return }
+                    self.googleChunkIndex += 1
+                    if self.googleChunkIndex < self.googleChunks.count {
+                        self.playCurrentGoogleChunk(token: self.googleToken)
+                    } else {
+                        self.advanceToNextParagraph()
+                    }
+                }
+            }
+            playerNode.play()
+            return true
+        } catch {
+            try? FileManager.default.removeItem(at: tmpURL)
+            return false
+        }
+    }
+
     private func playCurrentGoogleChunk(token: UUID) {
         guard token == googleToken, isActive, isPlaying else { return }
         guard googleChunkIndex < googleChunks.count else {
@@ -354,16 +426,23 @@ final class TtsManager: NSObject, ObservableObject, AVSpeechSynthesizerDelegate,
         fetchGoogleAudio(chunk: chunk) { [weak self] data in
             DispatchQueue.main.async {
                 guard let self = self, token == self.googleToken, self.isActive, self.isPlaying else { return }
-                if let audioData = data, let player = try? AVAudioPlayer(data: audioData) {
-                    self.configureAudioSession()
-                    player.delegate = self
-                    player.enableRate = true
-                    player.rate = max(0.5, min(2.0, self.speechRate * 2.0))
-                    player.prepareToPlay()
-                    self.audioPlayer = player
-                    if player.play() {
+                if let audioData = data {
+                    // Use AVAudioEngine + TimePitch for >2.0x speed (supports up to 2.5x with clear pitch!)
+                    if self.speechRate > 2.0, self.playWithAudioEngine(data: audioData, token: token) {
                         self.prefetchAhead()
                         return
+                    }
+                    if let player = try? AVAudioPlayer(data: audioData) {
+                        self.configureAudioSession()
+                        player.delegate = self
+                        player.enableRate = true
+                        player.rate = max(0.5, min(2.0, self.speechRate))
+                        player.prepareToPlay()
+                        self.audioPlayer = player
+                        if player.play() {
+                            self.prefetchAhead()
+                            return
+                        }
                     }
                 }
                 // Fallback to offline iOS voice for this single chunk so narration NEVER stops!
@@ -376,7 +455,7 @@ final class TtsManager: NSObject, ObservableObject, AVSpeechSynthesizerDelegate,
     private func playSystemChunkFallback(_ chunk: String, token: UUID) {
         guard token == googleToken, isActive, isPlaying else { return }
         let utt = AVSpeechUtterance(string: chunk)
-        utt.rate = speechRate
+        utt.rate = avSpeechRate(from: speechRate)
         utt.pitchMultiplier = speechPitch
         let isVi = chunk.rangeOfCharacter(from: Self.vietnameseChars) != nil
         utt.voice = AVSpeechSynthesisVoice(language: isVi ? "vi-VN" : "en-US")
@@ -401,7 +480,7 @@ final class TtsManager: NSObject, ObservableObject, AVSpeechSynthesizerDelegate,
     // MARK: - Apple System TTS (offline)
     private func startSystemTts(for text: String) {
         let utterance = AVSpeechUtterance(string: text)
-        utterance.rate = speechRate
+        utterance.rate = avSpeechRate(from: speechRate)
         utterance.pitchMultiplier = speechPitch
 
         if multiLang {

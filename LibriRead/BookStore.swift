@@ -391,6 +391,13 @@ final class BookStore: ObservableObject {
         if let d = UserDefaults.standard.data(forKey: bookmarksKey), let v = try? dec.decode([BookmarkItem].self, from: d) { bookmarks = v }
         if let d = UserDefaults.standard.data(forKey: highlightsKey), let v = try? dec.decode([HighlightItem].self, from: d) { highlights = v }
         if let d = UserDefaults.standard.data(forKey: vocabKey), let v = try? dec.decode([VocabCard].self, from: d) { vocabCards = v }
-        if let d = UserDefaults.standard.data(forKey: settingsKey), let v = try? dec.decode(ReaderSettings.self, from: d) { settings = v }
+        if let d = UserDefaults.standard.data(forKey: settingsKey), let v = try? dec.decode(ReaderSettings.self, from: d) {
+            var loaded = v
+            // Auto-migrate legacy AVSpeechUtterance rate (0.30..0.75) to direct speed multiplier (0.5x..2.5x)
+            if loaded.ttsRate < 0.76 {
+                loaded.ttsRate = max(0.5, min(2.5, loaded.ttsRate * 2.0))
+            }
+            settings = loaded
+        }
     }
 }

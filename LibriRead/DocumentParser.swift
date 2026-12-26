@@ -114,6 +114,7 @@ enum IosDocumentParser {
         case .epub: doc = parseEpub(url: url)
         case .docx: doc = parseDocx(url: url)
         case .fb2: doc = parseFb2(url: url)
+        case .rtf: doc = parseRtf(url: url)
         case .txt: doc = parseTxt(url: url)
         case .md: doc = parseMarkdown(url: url)
         case .html: doc = parseHtml(url: url)
@@ -495,6 +496,19 @@ enum IosDocumentParser {
         let (_, paras) = fastHtmlToParagraphs(xml)
         let chapters = splitByHeading(paras)
         return ParsedBookDocument(title: fallback, author: "Sách FB2", chapters: chapters, pageCount: chapters.count)
+    }
+
+    // MARK: - RTF
+    private static func parseRtf(url: URL) -> ParsedBookDocument {
+        let fallback = url.deletingPathExtension().lastPathComponent.replacingOccurrences(of: "_", with: " ")
+        if let attr = try? NSAttributedString(url: url, options: [.documentType: NSAttributedString.DocumentType.rtf], documentAttributes: nil) {
+            let paras = attr.string.components(separatedBy: .newlines)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            let chapters = splitByHeading(paras)
+            return ParsedBookDocument(title: fallback, author: "Tài liệu RTF", chapters: chapters, pageCount: chapters.count)
+        }
+        return parseTxt(url: url)
     }
 
     // MARK: - TXT / MD / HTML

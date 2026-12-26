@@ -522,7 +522,7 @@ struct ReaderView: View {
         HStack(spacing: 8) {
             Image(systemName: "waveform").foregroundColor(kCoralAccent)
             VStack(alignment: .leading, spacing: 1) {
-                Text("TTS \(String(format: "%.1f", tts.speechRate * 2))x • Đoạn \(tts.paragraphIndex + 1)/\(max(1, tts.totalParagraphs))")
+                Text("TTS \(String(format: "%.2f", tts.speechRate))x • Đoạn \(tts.paragraphIndex + 1)/\(max(1, tts.totalParagraphs))")
                     .font(.caption.bold()).foregroundColor(.white)
                 Text(tts.sleepRemainingSec > 0 ? "Hẹn giờ: \(tts.sleepRemainingSec / 60)p \(tts.sleepRemainingSec % 60)s" : "Vẫn đọc khi tắt màn hình")
                     .font(.caption2).foregroundColor(.white.opacity(0.7))
@@ -739,15 +739,15 @@ struct ReaderView: View {
 
             HStack(spacing: 8) {
                 Menu {
-                    ForEach([0.4, 0.5, 0.58, 0.65, 0.72], id: \.self) { r in
-                        Button("\(String(format: "%.1f", r * 2))x") {
+                    ForEach([0.8, 1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5], id: \.self) { r in
+                        Button("\(String(format: "%.2f", r))x") {
                             store.settings.ttsRate = Float(r)
                             tts.updateParams(rate: Float(r))
                             store.save()
                         }
                     }
                 } label: {
-                    quickTile(icon: "speedometer", label: "\(String(format: "%.1f", tts.speechRate * 2))x")
+                    quickTile(icon: "speedometer", label: "\(String(format: "%.2f", tts.speechRate))x")
                 }
 
                 Menu {
