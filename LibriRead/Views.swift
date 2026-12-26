@@ -6,6 +6,17 @@ let kAmberAccent = Color(hex: 0xF5B82E)
 let kCoralAccent = Color(hex: 0xE8A488)
 let kSheetDark = Color(hex: 0x191B1C)
 
+private struct OptionalFontDesign: ViewModifier {
+    let design: Font.Design
+    func body(content: Content) -> some View {
+        if #available(iOS 16.1, *) {
+            content.fontDesign(design)
+        } else {
+            content
+        }
+    }
+}
+
 struct ContentView: View {
     @EnvironmentObject private var store: BookStore
     @State private var selectedBook: BookItem?
@@ -38,7 +49,7 @@ struct ContentView: View {
                 .tabItem { Label("Cài đặt", systemImage: "gearshape") }
         }
         .tint(accent)
-        .fontDesign(store.settings.uiFont.fontDesign)
+        .modifier(OptionalFontDesign(design: store.settings.uiFont.fontDesign))
         .fullScreenCover(item: $selectedBook) { book in
             let fresh = store.books.first(where: { $0.id == book.id }) ?? book
             ReaderView(book: fresh, initialUnitOverride: overrideUnit, onClose: {

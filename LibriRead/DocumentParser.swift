@@ -149,6 +149,10 @@ enum IosDocumentParser {
         return doc
     }
 
+    static func pdfPageCount(url: URL) -> Int {
+        PDFDocument(url: url)?.pageCount ?? 1
+    }
+
     static func listCbzImages(url: URL) -> [String] {
         guard let zip = SimpleZipReader(url: url) else { return [] }
         let exts = ["jpg", "jpeg", "png", "webp", "gif"]
