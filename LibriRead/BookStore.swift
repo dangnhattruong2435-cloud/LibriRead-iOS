@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 
 final class BookStore: ObservableObject {
     @Published var books: [BookItem] = []
