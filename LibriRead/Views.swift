@@ -1,385 +1,794 @@
 import SwiftUI
 import UniformTypeIdentifiers
-import PDFKit
+
+let kTealBar = Color(hex: 0x095262)
+let kAmberAccent = Color(hex: 0xF5B82E)
+let kCoralAccent = Color(hex: 0xE8A488)
+let kSheetDark = Color(hex: 0x191B1C)
 
 struct ContentView: View {
     @EnvironmentObject private var store: BookStore
     @State private var selectedBook: BookItem?
+    @State private var overrideUnit: Int? = nil
 
     var body: some View {
+        let accent = AppAccents.color(at: store.settings.accentColorIndex)
         TabView {
-            LibraryView(onOpenBook: { selectedBook = $0 })
-                .tabItem { Label("Thư viện", systemImage: "books.vertical") }
+            LibraryView(onOpenBook: { book in
+                overrideUnit = nil
+                selectedBook = book
+            })
+            .tabItem { Label("Thư viện", systemImage: "books.vertical") }
+
+            CollectionsView(onOpenBook: { book in
+                overrideUnit = nil
+                selectedBook = book
+            })
+            .tabItem { Label("Bộ sưu tập", systemImage: "folder") }
+
+            NotesAndVocabView(onOpenBookAt: { bookId, unit in
+                if let b = store.books.first(where: { $0.id == bookId }) {
+                    overrideUnit = unit
+                    selectedBook = b
+                }
+            })
+            .tabItem { Label("Ghi chú", systemImage: "bookmark") }
+
             SettingsView()
                 .tabItem { Label("Cài đặt", systemImage: "gearshape") }
         }
-        .accentColor(Color(red: 0.035, green: 0.32, blue: 0.384))
+        .tint(accent)
+        .fontDesign(store.settings.uiFont.fontDesign)
         .fullScreenCover(item: $selectedBook) { book in
-            ReaderView(book: book, onClose: { selectedBook = nil })
+            let fresh = store.books.first(where: { $0.id == book.id }) ?? book
+            ReaderView(book: fresh, initialUnitOverride: overrideUnit, onClose: {
+                selectedBook = nil
+                overrideUnit = nil
+            })
         }
     }
 }
 
+// MARK: - Cover View
+struct BookCoverView: View {
+    @EnvironmentObject private var store: BookStore
+    let book: BookItem
+
+    var body: some View {
+        Group {
+            if let img = store.coverImage(for: book) {
+                Image(uiImage: img)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                LinearGradient(
+                    colors: [book.format.badgeColor.opacity(0.9), book.format.badgeColor.opacity(0.55)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .overlay(
+                    VStack(spacing: 4) {
+                        Image(systemName: "book.closed.fill")
+                            .foregroundColor(.white.opacity(0.9))
+                        Text(book.format.rawValue)
+                            .font(.caption2.bold())
+                            .foregroundColor(.white)
+                    }
+                )
+            }
+        }
+        .clipped()
+    }
+}
+
+// MARK: - Library Screen (Matches Modernized Android APK)
 struct LibraryView: View {
     @EnvironmentObject private var store: BookStore
     @State private var showImporter = false
+    @State private var showWebSheet = false
+    @State private var webUrlInput = ""
+    @State private var isImporting = false
     @State private var searchText = ""
-    @State private var errorMessage: String?
+    @State private var statusFilter: String = "ALL"
+    @State private var formatFilter: String? = nil
+    @State private var sortMode: String = "RECENT"
+    @State private var collectionBook: BookItem? = nil
+    @State private var errorMessage: String? = nil
     let onOpenBook: (BookItem) -> Void
 
+    private var accent: Color { AppAccents.color(at: store.settings.accentColorIndex) }
+
+    private var recentBook: BookItem? {
+        store.books.filter { $0.status == .reading || $0.progress > 0 }
+            .max(by: { $0.lastReadAt < $1.lastReadAt })
+            ?? store.books.max(by: { $0.lastReadAt < $1.lastReadAt })
+    }
+
     private var filtered: [BookItem] {
-        store.books.filter {
-            searchText.isEmpty || $0.title.localizedCaseInsensitiveContains(searchText)
+        store.books.filter { b in
+            let matchSearch = searchText.isEmpty ||
+                b.title.localizedCaseInsensitiveContains(searchText) ||
+                b.author.localizedCaseInsensitiveContains(searchText) ||
+                b.format.rawValue.localizedCaseInsensitiveContains(searchText)
+            let matchStatus: Bool = {
+                switch statusFilter {
+                case "READING": return b.status == .reading
+                case "FAVORITE": return b.isFavorite
+                case "FINISHED": return b.status == .finished
+                default: return true
+                }
+            }()
+            let matchFormat = formatFilter == nil || b.format.rawValue == formatFilter
+            return matchSearch && matchStatus && matchFormat
+        }.sorted { a, b in
+            switch sortMode {
+            case "TITLE": return a.title.localizedCaseInsensitiveCompare(b.title) == .orderedAscending
+            case "PROGRESS": return a.progress > b.progress
+            case "NEWEST": return a.addedAt > b.addedAt
+            default: return a.lastReadAt > b.lastReadAt
+            }
         }
     }
 
     var body: some View {
         NavigationStack {
-            List {
-                ForEach(filtered) { book in
-                    Button { onOpenBook(book) } label: {
-                        HStack(spacing: 12) {
-                            RoundedRectangle(cornerRadius: 8)
-                                .fill(book.format.badgeColor.opacity(0.85))
-                                .frame(width: 48, height: 68)
-                                .overlay(
-                                    Text(book.format.rawValue)
+            ScrollView {
+                VStack(spacing: 12) {
+                    // Continue Reading Hero Card
+                    if searchText.isEmpty, statusFilter == "ALL", let hero = recentBook {
+                        Button { onOpenBook(hero) } label: {
+                            HStack(spacing: 12) {
+                                BookCoverView(book: hero)
+                                    .frame(width: 54, height: 80)
+                                    .cornerRadius(10)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("TIẾP TỤC ĐỌC")
                                         .font(.caption2.bold())
-                                        .foregroundColor(.white)
-                                )
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(book.title)
-                                    .font(.headline)
-                                    .foregroundColor(.primary)
-                                    .lineLimit(2)
-                                Text("\(book.format.rawValue) • \(Int(book.progress * 100))%")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                                ProgressView(value: book.progress)
+                                        .foregroundColor(accent)
+                                    Text(hero.title)
+                                        .font(.headline)
+                                        .foregroundColor(.primary)
+                                        .lineLimit(1)
+                                    Text("\(hero.format.rawValue) • Mục \(hero.currentUnit + 1)/\(max(1, hero.totalUnits)) • \(Int(hero.progress * 100))%")
+                                        .font(.caption)
+                                        .foregroundColor(.secondary)
+                                    ProgressView(value: hero.progress)
+                                        .tint(accent)
+                                }
+                                Spacer()
+                                Image(systemName: "play.circle.fill")
+                                    .font(.system(size: 38))
+                                    .foregroundColor(accent)
                             }
-                            Spacer()
-                            Button {
-                                store.toggleFavorite(bookId: book.id)
-                            } label: {
-                                Image(systemName: book.isFavorite ? "heart.fill" : "heart")
-                                    .foregroundColor(book.isFavorite ? .red : .secondary)
+                            .padding(12)
+                            .background(accent.opacity(0.12))
+                            .cornerRadius(16)
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    // 4 Stat Filter Pills
+                    HStack(spacing: 8) {
+                        statPill("Tất cả", count: store.books.count, selected: statusFilter == "ALL") { statusFilter = "ALL" }
+                        statPill("Đang đọc", count: store.books.filter { $0.status == .reading }.count, selected: statusFilter == "READING") { statusFilter = "READING" }
+                        statPill("Yêu thích", count: store.books.filter { $0.isFavorite }.count, selected: statusFilter == "FAVORITE") { statusFilter = "FAVORITE" }
+                        statPill("Đã đọc", count: store.books.filter { $0.status == .finished }.count, selected: statusFilter == "FINISHED") { statusFilter = "FINISHED" }
+                    }
+
+                    // Format Filter Chips
+                    let formats = Array(Set(store.books.map { $0.format.rawValue })).sorted()
+                    if formats.count > 1 {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                formatChip("Mọi định dạng", selected: formatFilter == nil) { formatFilter = nil }
+                                ForEach(formats, id: \.self) { fmt in
+                                    formatChip(fmt, selected: formatFilter == fmt) {
+                                        formatFilter = (formatFilter == fmt) ? nil : fmt
+                                    }
+                                }
                             }
-                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    if filtered.isEmpty {
+                        VStack(spacing: 10) {
+                            Image(systemName: "books.vertical")
+                                .font(.system(size: 48))
+                                .foregroundColor(.secondary.opacity(0.5))
+                            Text(store.books.isEmpty ? "Thư viện đang trống" : "Không tìm thấy sách phù hợp")
+                                .foregroundColor(.secondary)
+                            Text("Nhấn + để thêm PDF, EPUB, FB2, DOCX, TXT, MD, HTML, CBZ, ZIP")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                                .multilineTextAlignment(.center)
+                        }
+                        .padding(.vertical, 60)
+                    } else if store.settings.gridViewEnabled {
+                        let cols = Array(repeating: GridItem(.flexible(), spacing: 10), count: max(2, min(3, store.settings.shelfColumns)))
+                        LazyVGrid(columns: cols, spacing: 14) {
+                            ForEach(filtered) { book in
+                                gridCard(book: book)
+                            }
+                        }
+                    } else {
+                        LazyVStack(spacing: 10) {
+                            ForEach(filtered) { book in
+                                listCard(book: book)
+                            }
                         }
                     }
                 }
-                .onDelete { offsets in
-                    offsets.forEach { store.delete(book: filtered[$0]) }
-                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
             }
-            .searchable(text: $searchText, prompt: "Tìm sách...")
+            .background(store.settings.amoledBlack && store.settings.theme.isDark ? Color.black : Color(.systemGroupedBackground))
+            .searchable(text: $searchText, prompt: "Tìm tên sách, tác giả, định dạng...")
             .navigationTitle("LibriRead")
             .toolbar {
-                ToolbarItem(placement: .primaryAction) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button { showWebSheet = true } label: { Image(systemName: "globe") }
+                    Button {
+                        store.settings.gridViewEnabled.toggle()
+                        store.save()
+                    } label: {
+                        Image(systemName: store.settings.gridViewEnabled ? "list.bullet" : "square.grid.2x2")
+                    }
+                    Menu {
+                        Button("Đọc gần đây") { sortMode = "RECENT" }
+                        Button("Tên A–Z") { sortMode = "TITLE" }
+                        Button("Tiến độ") { sortMode = "PROGRESS" }
+                        Button("Mới thêm") { sortMode = "NEWEST" }
+                    } label: {
+                        Image(systemName: "arrow.up.arrow.down")
+                    }
                     Button { showImporter = true } label: {
-                        Label("Thêm sách", systemImage: "plus")
+                        if isImporting { ProgressView() } else { Image(systemName: "plus") }
                     }
                 }
             }
             .fileImporter(
                 isPresented: $showImporter,
-                allowedContentTypes: [.pdf, .epub, .plainText, .html, .data],
+                allowedContentTypes: [.data, .content, .item],
                 allowsMultipleSelection: true
             ) { result in
                 if case .success(let urls) = result {
-                    for url in urls {
-                        do { _ = try store.importFile(from: url) }
-                        catch { errorMessage = error.localizedDescription }
+                    isImporting = true
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        var lastErr: String? = nil
+                        for url in urls {
+                            do { _ = try store.importFile(from: url) }
+                            catch { lastErr = error.localizedDescription }
+                        }
+                        DispatchQueue.main.async {
+                            isImporting = false
+                            if let e = lastErr { errorMessage = e }
+                        }
                     }
                 }
             }
-            .alert("Lỗi nhập file", isPresented: Binding(
-                get: { errorMessage != nil },
-                set: { if !$0 { errorMessage = nil } }
-            )) {
+            .alert("Lưu bài viết Web (Reader Mode)", isPresented: $showWebSheet) {
+                TextField("https://...", text: $webUrlInput)
+                Button("Tải & Lưu") {
+                    let target = webUrlInput
+                    webUrlInput = ""
+                    Task {
+                        do {
+                            let saved = try await store.importWebArticle(urlString: target)
+                            await MainActor.run { onOpenBook(saved) }
+                        } catch {
+                            await MainActor.run { errorMessage = error.localizedDescription }
+                        }
+                    }
+                }
+                Button("Hủy", role: .cancel) {}
+            }
+            .sheet(item: $collectionBook) { book in
+                NavigationStack {
+                    List(store.collections) { col in
+                        let checked = (store.books.first(where: { $0.id == book.id })?.collectionIds.contains(col.id)) ?? false
+                        Button {
+                            store.toggleBook(bookId: book.id, inCollection: col.id)
+                        } label: {
+                            HStack {
+                                Text(col.name).foregroundColor(.primary)
+                                Spacer()
+                                if checked { Image(systemName: "checkmark").foregroundColor(accent) }
+                            }
+                        }
+                    }
+                    .navigationTitle("Thêm vào bộ sưu tập")
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Xong") { collectionBook = nil }
+                        }
+                    }
+                }
+                .presentationDetents([.medium])
+            }
+            .alert("Thông báo", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
                 Button("Đóng", role: .cancel) {}
             } message: {
                 Text(errorMessage ?? "")
             }
         }
     }
-}
 
-struct ReaderView: View {
-    @EnvironmentObject private var store: BookStore
-    @EnvironmentObject private var tts: TtsManager
-    let book: BookItem
-    let onClose: () -> Void
+    private func statPill(_ title: String, count: Int, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 2) {
+                Text("\(count)").font(.subheadline.bold())
+                Text(title).font(.caption2).lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+            .background(selected ? accent : Color(.secondarySystemGroupedBackground))
+            .foregroundColor(selected ? .white : .primary)
+            .cornerRadius(12)
+        }
+        .buttonStyle(.plain)
+    }
 
-    @State private var chapters: [DocumentChapter] = []
-    @State private var currentUnit = 0
-    @State private var showToc = false
-    @State private var showTts = false
-    @State private var isBlackout = false
+    private func formatChip(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.caption.weight(.medium))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(selected ? accent : Color(.secondarySystemGroupedBackground))
+                .foregroundColor(selected ? .white : .primary)
+                .cornerRadius(10)
+        }
+        .buttonStyle(.plain)
+    }
 
-    private var theme: ReaderTheme { store.settings.theme }
-
-    var body: some View {
-        ZStack {
-            theme.background.ignoresSafeArea()
-
-            VStack(spacing: 0) {
-                // Deep teal ReadEra top bar
-                HStack {
-                    Button(action: {
-                        store.updatePosition(bookId: book.id, unit: currentUnit, total: max(1, chapters.count), paragraph: 0)
-                        onClose()
-                    }) {
-                        Image(systemName: "chevron.left").font(.title3.weight(.semibold))
-                    }
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(book.title).font(.subheadline.bold()).lineLimit(1)
-                        Text(chapters.indices.contains(currentUnit) ? chapters[currentUnit].title : "Trang \(currentUnit + 1)")
-                            .font(.caption2).opacity(0.8).lineLimit(1)
-                    }
-                    Spacer()
-                    if book.format != .pdf {
-                        Button {
-                            if chapters.indices.contains(currentUnit) {
-                                let ch = chapters[currentUnit]
-                                tts.start(
-                                    bookTitle: book.title,
-                                    chapterTitle: ch.title,
-                                    paragraphs: ch.paragraphs,
-                                    rate: store.settings.ttsRate,
-                                    pitch: store.settings.ttsPitch,
-                                    voiceId: store.settings.ttsVoiceId
-                                )
-                                showTts = true
-                            }
-                        } label: {
-                            Image(systemName: tts.isPlaying ? "waveform" : "speaker.wave.2")
-                        }
-                    }
-                    Button { showToc = true } label: {
-                        Image(systemName: "list.bullet")
+    private func gridCard(book: BookItem) -> some View {
+        Button { onOpenBook(book) } label: {
+            VStack(alignment: .leading, spacing: 5) {
+                ZStack(alignment: .topTrailing) {
+                    BookCoverView(book: book)
+                        .aspectRatio(0.67, contentMode: .fit)
+                        .cornerRadius(store.settings.cardCornerRadius)
+                    if book.isFavorite {
+                        Image(systemName: "heart.fill")
+                            .font(.caption)
+                            .foregroundColor(.red)
+                            .padding(6)
                     }
                 }
-                .foregroundColor(.white)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background(Color(red: 0.035, green: 0.32, blue: 0.384))
-
-                if book.format == .pdf {
-                    PdfKitContainer(url: store.fileURL(for: book))
-                } else if chapters.isEmpty {
-                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if store.settings.horizontalPaging {
-                    TabView(selection: $currentUnit) {
-                        ForEach(chapters) { ch in
-                            chapterScrollView(chapter: ch)
-                                .tag(ch.id)
-                        }
+                Text(book.title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.primary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                if store.settings.showShelfBadges {
+                    HStack(spacing: 4) {
+                        Text(book.format.rawValue)
+                            .font(.system(size: 9, weight: .bold))
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(Color(.tertiarySystemFill))
+                            .cornerRadius(4)
+                        Text("\(Int(book.progress * 100))%")
+                            .font(.system(size: 10))
+                            .foregroundColor(.secondary)
                     }
-                    .tabViewStyle(.page(indexDisplayMode: .never))
-                } else {
-                    ScrollViewReader { proxy in
-                        ScrollView {
-                            LazyVStack(alignment: .leading, spacing: 14) {
-                                ForEach(chapters) { ch in
-                                    VStack(alignment: .leading, spacing: 12) {
-                                        Text(ch.title)
-                                            .font(fontFor(size: store.settings.fontSize + 4).bold())
-                                            .foregroundColor(theme.accent)
-                                            .padding(.top, ch.id == 0 ? 0 : 18)
-                                            .id(ch.id)
-                                            .onAppear {
-                                                currentUnit = ch.id
-                                                store.updatePosition(bookId: book.id, unit: ch.id, total: chapters.count, paragraph: 0)
-                                            }
-                                        ForEach(Array(ch.paragraphs.enumerated()), id: \.offset) { _, p in
-                                            Text(p)
-                                                .font(fontFor(size: store.settings.fontSize))
-                                                .lineSpacing(store.settings.lineSpacing)
-                                                .foregroundColor(theme.text)
-                                        }
-                                        Divider().padding(.vertical, 12)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .contextMenu { bookContextMenu(book) }
+    }
+
+    private func listCard(book: BookItem) -> some View {
+        Button { onOpenBook(book) } label: {
+            HStack(spacing: 12) {
+                BookCoverView(book: book)
+                    .frame(width: 56, height: 82)
+                    .cornerRadius(8)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(book.title)
+                        .font(.headline)
+                        .foregroundColor(.primary)
+                        .lineLimit(2)
+                    Text(book.author)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                    HStack(spacing: 6) {
+                        Text(book.format.rawValue)
+                            .font(.caption2.bold())
+                            .foregroundColor(book.format.badgeColor)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(book.format.badgeColor.opacity(0.14))
+                            .cornerRadius(6)
+                        Text("\(book.status.label) • \(Int(book.progress * 100))%")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                    }
+                    ProgressView(value: book.progress).tint(accent)
+                }
+                Spacer()
+                Button { store.toggleFavorite(bookId: book.id) } label: {
+                    Image(systemName: book.isFavorite ? "heart.fill" : "heart")
+                        .foregroundColor(book.isFavorite ? .red : .secondary)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(12)
+            .background(Color(.secondarySystemGroupedBackground))
+            .cornerRadius(store.settings.cardCornerRadius)
+        }
+        .buttonStyle(.plain)
+        .contextMenu { bookContextMenu(book) }
+    }
+
+    @ViewBuilder
+    private func bookContextMenu(_ book: BookItem) -> some View {
+        Button { collectionBook = book } label: { Label("Bộ sưu tập", systemImage: "folder") }
+        Button { store.updateStatus(bookId: book.id, status: .finished) } label: { Label("Đánh dấu Đã đọc", systemImage: "checkmark.circle") }
+        Button { store.updateStatus(bookId: book.id, status: .unread) } label: { Label("Đặt lại Chưa đọc", systemImage: "arrow.counterclockwise") }
+        Button(role: .destructive) { store.delete(book: book) } label: { Label("Xóa sách", systemImage: "trash") }
+    }
+}
+
+// MARK: - Collections Screen
+struct CollectionsView: View {
+    @EnvironmentObject private var store: BookStore
+    @State private var showCreate = false
+    @State private var newName = ""
+    @State private var newDesc = ""
+    let onOpenBook: (BookItem) -> Void
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(store.collections) { col in
+                    let members = store.books.filter { $0.collectionIds.contains(col.id) }
+                    NavigationLink {
+                        List(members) { book in
+                            Button { onOpenBook(book) } label: {
+                                HStack(spacing: 12) {
+                                    BookCoverView(book: book).frame(width: 44, height: 64).cornerRadius(6)
+                                    VStack(alignment: .leading) {
+                                        Text(book.title).font(.headline).foregroundColor(.primary)
+                                        Text("\(book.author) • \(book.format.rawValue)").font(.caption).foregroundColor(.secondary)
                                     }
                                 }
                             }
-                            .padding(.horizontal, 20)
-                            .padding(.vertical, 16)
                         }
-                        .onAppear {
-                            if currentUnit > 0 {
-                                proxy.scrollTo(currentUnit, anchor: .top)
-                            }
-                        }
-                    }
-                }
-
-                // Bottom progress bar
-                VStack(spacing: 4) {
-                    Text("\(currentUnit + 1) trên \(max(1, chapters.count))")
-                        .font(.caption2.bold())
-                        .foregroundColor(.white)
-                    Slider(
-                        value: Binding(
-                            get: { Double(currentUnit) },
-                            set: { currentUnit = Int($0) }
-                        ),
-                        in: 0...Double(max(1, chapters.count - 1)),
-                        step: 1
-                    )
-                    .tint(Color(red: 0.31, green: 0.82, blue: 0.91))
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(Color(red: 0.035, green: 0.32, blue: 0.384))
-            }
-
-            if isBlackout {
-                Color.black.ignoresSafeArea()
-                    .overlay(
-                        VStack(spacing: 20) {
-                            Image(systemName: "moon.zzz.fill").font(.largeTitle).foregroundColor(.gray)
-                            Text(tts.isPlaying ? "Đang đọc nền..." : "Đang tạm dừng").foregroundColor(.gray)
-                            HStack(spacing: 28) {
-                                Button { tts.move(delta: -1) } label: { Image(systemName: "backward.end.fill").font(.title2) }
-                                Button { tts.togglePlayPause() } label: {
-                                    Image(systemName: tts.isPlaying ? "pause.circle.fill" : "play.circle.fill").font(.system(size: 52))
-                                }
-                                Button { tts.move(delta: 1) } label: { Image(systemName: "forward.end.fill").font(.title2) }
-                            }
-                            .foregroundColor(.white.opacity(0.65))
-                            Button("Mở sáng màn hình") { isBlackout = false }
-                                .buttonStyle(.bordered)
-                                .tint(.gray)
-                        }
-                    )
-            }
-        }
-        .onAppear {
-            currentUnit = book.currentUnit
-            if book.format != .pdf {
-                let url = store.fileURL(for: book)
-                DispatchQueue.global(qos: .userInitiated).async {
-                    let parsed = IosDocumentParser.parseTextBook(url: url, format: book.format)
-                    DispatchQueue.main.async {
-                        chapters = parsed
-                        currentUnit = min(book.currentUnit, max(0, parsed.count - 1))
-                    }
-                }
-            }
-        }
-        .sheet(isPresented: $showToc) {
-            NavigationStack {
-                List(chapters) { ch in
-                    Button {
-                        currentUnit = ch.id
-                        showToc = false
+                        .navigationTitle(col.name)
                     } label: {
-                        HStack {
-                            Text("\(ch.id + 1)").foregroundColor(.secondary).font(.caption)
-                            Text(ch.title).foregroundColor(ch.id == currentUnit ? theme.accent : .primary)
+                        HStack(spacing: 12) {
+                            Image(systemName: "folder.fill")
+                                .font(.title2)
+                                .foregroundColor(AppAccents.color(at: store.settings.accentColorIndex))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(col.name).font(.headline)
+                                if !col.description.isEmpty {
+                                    Text(col.description).font(.caption).foregroundColor(.secondary)
+                                }
+                                Text("\(members.count) cuốn sách").font(.caption2).foregroundColor(.secondary)
+                            }
                         }
                     }
                 }
-                .navigationTitle("Mục lục")
+                .onDelete { offsets in
+                    offsets.forEach { store.deleteCollection(id: store.collections[$0].id) }
+                }
+            }
+            .navigationTitle("Bộ sưu tập")
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Button { showCreate = true } label: { Image(systemName: "plus") }
+                }
+            }
+            .alert("Tạo bộ sưu tập mới", isPresented: $showCreate) {
+                TextField("Tên bộ sưu tập", text: $newName)
+                TextField("Mô tả (tùy chọn)", text: $newDesc)
+                Button("Tạo") {
+                    store.createCollection(name: newName, description: newDesc)
+                    newName = ""; newDesc = ""
+                }
+                Button("Hủy", role: .cancel) {}
             }
         }
-        .sheet(isPresented: $showTts) {
-            VStack(spacing: 16) {
-                Text("Nghe TTS").font(.title3.bold())
-                Text(tts.currentText).lineLimit(4).padding().background(Color.secondary.opacity(0.12)).cornerRadius(12)
-                HStack(spacing: 28) {
-                    Button { tts.move(delta: -1) } label: { Image(systemName: "backward.end.fill").font(.title2) }
-                    Button { tts.togglePlayPause() } label: {
-                        Image(systemName: tts.isPlaying ? "pause.circle.fill" : "play.circle.fill").font(.system(size: 56))
+    }
+}
+
+// MARK: - Notes, Highlights & Flashcards Screen
+struct NotesAndVocabView: View {
+    @EnvironmentObject private var store: BookStore
+    @EnvironmentObject private var tts: TtsManager
+    @State private var tab = 0
+    @State private var studyMode = false
+    @State private var cardIdx = 0
+    @State private var flipped = false
+    @State private var showAddCard = false
+    @State private var newWord = ""
+    @State private var newTrans = ""
+    @State private var newCtx = ""
+    let onOpenBookAt: (UUID, Int) -> Void
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 8) {
+                Picker("Loại", selection: $tab) {
+                    Text("Flashcards (\(store.vocabCards.count))").tag(0)
+                    Text("Ghi chú (\(store.highlights.count))").tag(1)
+                    Text("Đánh dấu (\(store.bookmarks.count))").tag(2)
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal)
+
+                if tab == 0 {
+                    HStack {
+                        Button(studyMode ? "Danh sách" : "Ôn tập Flashcard") {
+                            studyMode.toggle()
+                            flipped = false
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(store.vocabCards.isEmpty)
+                        Spacer()
+                        Button { showAddCard = true } label: {
+                            Label("Thêm từ", systemImage: "plus")
+                        }
+                        .buttonStyle(.bordered)
                     }
-                    Button { tts.move(delta: 1) } label: { Image(systemName: "forward.end.fill").font(.title2) }
-                }
-                Button("Chế độ màn hình đen (tiết kiệm pin)") {
-                    showTts = false
-                    isBlackout = true
-                }
-                .buttonStyle(.borderedProminent)
-                Button("Dừng nghe", role: .destructive) {
-                    tts.stop()
-                    showTts = false
+                    .padding(.horizontal)
+
+                    if store.vocabCards.isEmpty {
+                        Spacer()
+                        Text("Chưa có từ vựng nào.\nHãy dịch đoạn văn trong sách hoặc bấm \"Thêm từ\".").foregroundColor(.secondary).multilineTextAlignment(.center).padding()
+                        Spacer()
+                    } else if studyMode {
+                        let safe = min(max(0, cardIdx), store.vocabCards.count - 1)
+                        let card = store.vocabCards[safe]
+                        Spacer()
+                        Text("Thẻ \(safe + 1) / \(store.vocabCards.count)").font(.caption).foregroundColor(.secondary)
+                        VStack(spacing: 14) {
+                            if !flipped {
+                                Text(card.word).font(.title.bold()).multilineTextAlignment(.center)
+                                Button { tts.speakOnce(card.word) } label: {
+                                    Label("Nghe phát âm", systemImage: "speaker.wave.2")
+                                }
+                                Text("Chạm để xem nghĩa").font(.caption).foregroundColor(.secondary)
+                            } else {
+                                Text(card.translation).font(.title2.bold()).foregroundColor(AppAccents.color(at: store.settings.accentColorIndex)).multilineTextAlignment(.center)
+                                if !card.context.isEmpty {
+                                    Text("“\(card.context)”").font(.footnote.italic()).foregroundColor(.secondary).multilineTextAlignment(.center)
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 240)
+                        .padding(24)
+                        .background(Color(.secondarySystemGroupedBackground))
+                        .cornerRadius(20)
+                        .padding(.horizontal)
+                        .onTapGesture { withAnimation { flipped.toggle() } }
+
+                        HStack(spacing: 16) {
+                            Button("Trước") {
+                                flipped = false
+                                cardIdx = safe > 0 ? safe - 1 : store.vocabCards.count - 1
+                            }.buttonStyle(.bordered)
+                            Button(card.mastered ? "Đã thuộc ✓" : "Đánh dấu thuộc") {
+                                store.toggleVocabMastered(id: card.id)
+                            }.buttonStyle(.bordered)
+                            Button("Tiếp") {
+                                flipped = false
+                                cardIdx = safe + 1 < store.vocabCards.count ? safe + 1 : 0
+                            }.buttonStyle(.borderedProminent)
+                        }
+                        .padding(.top, 10)
+                        Spacer()
+                    } else {
+                        List {
+                            ForEach(store.vocabCards) { card in
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(card.word).font(.headline)
+                                        Text(card.translation).font(.subheadline).foregroundColor(AppAccents.color(at: store.settings.accentColorIndex))
+                                        if !card.context.isEmpty {
+                                            Text("“\(card.context)”").font(.caption.italic()).foregroundColor(.secondary).lineLimit(2)
+                                        }
+                                    }
+                                    Spacer()
+                                    Button { tts.speakOnce(card.word) } label: { Image(systemName: "speaker.wave.2") }.buttonStyle(.plain)
+                                    Button { store.toggleVocabMastered(id: card.id) } label: {
+                                        Image(systemName: card.mastered ? "checkmark.circle.fill" : "circle")
+                                            .foregroundColor(card.mastered ? .green : .secondary)
+                                    }.buttonStyle(.plain)
+                                }
+                            }
+                            .onDelete { offsets in
+                                offsets.forEach { store.deleteVocab(id: store.vocabCards[$0].id) }
+                            }
+                        }
+                    }
+                } else if tab == 1 {
+                    List {
+                        ForEach(store.highlights) { h in
+                            Button { onOpenBookAt(h.bookId, h.unitIndex) } label: {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text("\(h.bookTitle) • Mục \(h.unitIndex + 1)").font(.caption.bold()).foregroundColor(AppAccents.color(at: store.settings.accentColorIndex))
+                                    Text(h.text).font(.subheadline).foregroundColor(.primary).padding(8).frame(maxWidth: .infinity, alignment: .leading).background(h.color.color).cornerRadius(8)
+                                    if !h.note.isEmpty {
+                                        Text("Ghi chú: \(h.note)").font(.caption.italic()).foregroundColor(.secondary)
+                                    }
+                                }
+                            }
+                        }
+                        .onDelete { offsets in
+                            offsets.forEach { store.deleteHighlight(id: store.highlights[$0].id) }
+                        }
+                    }
+                } else {
+                    List {
+                        ForEach(store.bookmarks) { bm in
+                            Button { onOpenBookAt(bm.bookId, bm.unitIndex) } label: {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(bm.label).font(.headline).foregroundColor(.primary)
+                                    Text(bm.bookTitle).font(.caption).foregroundColor(AppAccents.color(at: store.settings.accentColorIndex))
+                                    if !bm.excerpt.isEmpty {
+                                        Text(bm.excerpt).font(.caption).foregroundColor(.secondary).lineLimit(2)
+                                    }
+                                }
+                            }
+                        }
+                        .onDelete { offsets in
+                            offsets.forEach { store.deleteBookmark(id: store.bookmarks[$0].id) }
+                        }
+                    }
                 }
             }
-            .padding()
-            .presentationDetents([.medium])
-        }
-    }
-
-    private func chapterScrollView(chapter: DocumentChapter) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                Text(chapter.title)
-                    .font(fontFor(size: store.settings.fontSize + 4).bold())
-                    .foregroundColor(theme.accent)
-                ForEach(Array(chapter.paragraphs.enumerated()), id: \.offset) { _, p in
-                    Text(p)
-                        .font(fontFor(size: store.settings.fontSize))
-                        .lineSpacing(store.settings.lineSpacing)
-                        .foregroundColor(theme.text)
+            .navigationTitle("Ghi chú & Từ vựng")
+            .alert("Thêm thẻ từ vựng", isPresented: $showAddCard) {
+                TextField("Từ / cụm từ", text: $newWord)
+                TextField("Nghĩa / bản dịch", text: $newTrans)
+                TextField("Ngữ cảnh (tùy chọn)", text: $newCtx)
+                Button("Lưu") {
+                    if !newWord.isEmpty && !newTrans.isEmpty {
+                        store.addVocab(word: newWord, translation: newTrans, context: newCtx, bookTitle: "Thêm thủ công")
+                        newWord = ""; newTrans = ""; newCtx = ""
+                    }
                 }
+                Button("Hủy", role: .cancel) {}
             }
-            .padding(20)
         }
-    }
-
-    private func fontFor(size: Double) -> Font {
-        store.settings.useSerifFont
-            ? .system(size: size, design: .serif)
-            : .system(size: size, design: .default)
     }
 }
 
-struct PdfKitContainer: UIViewRepresentable {
-    let url: URL
-    func makeUIView(context: Context) -> PDFView {
-        let view = PDFView()
-        view.autoScales = true
-        view.document = PDFDocument(url: url)
-        return view
-    }
-    func updateUIView(_ uiView: PDFView, context: Context) {}
-}
-
+// MARK: - Settings Screen (Matches Android 4-Tab Appearance + Font Picker + TTS)
 struct SettingsView: View {
     @EnvironmentObject private var store: BookStore
     @EnvironmentObject private var tts: TtsManager
+    @State private var showFontPicker = false
+    @State private var fontMessage: String? = nil
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("Giao diện đọc") {
-                    Picker("Chủ đề màu", selection: $store.settings.theme) {
-                        ForEach(ReaderTheme.allCases) { t in Text(t.rawValue).tag(t) }
+                Section("Giao diện & Màu sắc") {
+                    HStack(spacing: 10) {
+                        ForEach(0..<AppAccents.palette.count, id: \.self) { idx in
+                            let selected = store.settings.accentColorIndex == idx
+                            Circle()
+                                .fill(Color(hex: AppAccents.palette[idx].1))
+                                .frame(width: 28, height: 28)
+                                .overlay(
+                                    selected ? Image(systemName: "checkmark").font(.caption2.bold()).foregroundColor(.white) : nil
+                                )
+                                .onTapGesture {
+                                    store.settings.accentColorIndex = idx
+                                    store.save()
+                                }
+                        }
                     }
-                    Toggle("Dùng font Serif", isOn: $store.settings.useSerifFont)
-                    Toggle("Lật trang ngang (vuốt trái/phải)", isOn: $store.settings.horizontalPaging)
-                    Slider(value: $store.settings.fontSize, in: 13...30, step: 1) {
-                        Text("Cỡ chữ: \(Int(store.settings.fontSize))")
+                    Toggle("Nền đen tuyệt đối (AMOLED)", isOn: $store.settings.amoledBlack)
+                    Picker("Khung thư viện", selection: Binding(
+                        get: { store.settings.gridViewEnabled ? store.settings.shelfColumns : 1 },
+                        set: { val in
+                            store.settings.gridViewEnabled = val > 1
+                            if val > 1 { store.settings.shelfColumns = val }
+                            store.save()
+                        }
+                    )) {
+                        Text("Danh sách").tag(1)
+                        Text("Bìa lớn 2 cột").tag(2)
+                        Text("Kệ sách 3 cột").tag(3)
                     }
+                    Toggle("Hiện nhãn định dạng & % trên kệ", isOn: $store.settings.showShelfBadges)
                 }
-                Section("Đọc thành tiếng (Nền / Tắt màn hình)") {
-                    Picker("Giọng đọc", selection: $store.settings.ttsVoiceId) {
+
+                Section("Phông chữ & Trang đọc (Chuẩn Tiếng Việt)") {
+                    Picker("Phông chữ giao diện", selection: $store.settings.uiFont) {
+                        ForEach(UiFont.allCases) { f in Text(f.displayName).tag(f) }
+                    }
+                    Picker("Chủ đề màu đọc", selection: $store.settings.theme) {
+                        ForEach(ReaderTheme.allCases) { t in Text(t.displayName).tag(t) }
+                    }
+                    Picker("Phông chữ đọc sách", selection: $store.settings.readerFont) {
+                        ForEach(ReaderFont.allCases) { f in
+                            Text(f == .custom && !store.settings.customFontDisplayName.isEmpty ? store.settings.customFontDisplayName : f.displayName).tag(f)
+                        }
+                    }
+                    Button {
+                        showFontPicker = true
+                    } label: {
+                        Label(
+                            store.settings.customFontDisplayName.isEmpty ? "Nạp font từ máy (.ttf / .otf)" : "Font tùy chỉnh: \(store.settings.customFontDisplayName)",
+                            systemImage: "doc.badge.plus"
+                        )
+                    }
+                    Stepper("Cỡ chữ: \(Int(store.settings.fontSize)) pt", value: $store.settings.fontSize, in: 13...32, step: 1)
+                    Toggle("In đậm chữ đọc", isOn: $store.settings.isBoldText)
+                    Toggle("Lật trang ngang (vuốt trái/phải)", isOn: $store.settings.horizontalPaging)
+                    Toggle("Bionic Reading", isOn: $store.settings.bionicReading)
+                    Toggle("Giữ màn hình luôn sáng khi đọc", isOn: $store.settings.keepScreenOn)
+                }
+
+                Section("Văn bản thành giọng nói (TTS)") {
+                    Picker("Giọng nói", selection: $store.settings.ttsVoiceId) {
                         Text("Mặc định (vi-VN)").tag("")
                         ForEach(tts.availableVoices, id: \.identifier) { v in
                             Text("\(v.name) (\(v.language))").tag(v.identifier)
                         }
                     }
-                    Slider(value: $store.settings.ttsRate, in: 0.35...0.75) {
-                        Text("Tốc độ đọc")
+                    VStack(alignment: .leading) {
+                        Text("Tốc độ đọc: \(String(format: "%.2f", store.settings.ttsRate * 2))x")
+                        Slider(value: $store.settings.ttsRate, in: 0.30...0.75)
+                    }
+                    VStack(alignment: .leading) {
+                        Text("Cao độ giọng: \(String(format: "%.2f", store.settings.ttsPitch))x")
+                        Slider(value: $store.settings.ttsPitch, in: 0.7...1.4)
+                    }
+                    Toggle("Chế độ đa ngôn ngữ (Việt/Anh)", isOn: $store.settings.ttsMultiLang)
+                }
+
+                Section("Dịch nhanh") {
+                    Picker("Ngôn ngữ đích", selection: $store.settings.translateTargetLang) {
+                        ForEach(IosTranslator.supportedLanguages, id: \.0) { code, name in
+                            Text(name).tag(code)
+                        }
                     }
                 }
             }
             .navigationTitle("Cài đặt")
             .onChange(of: store.settings.theme) { _ in store.save() }
-            .onChange(of: store.settings.horizontalPaging) { _ in store.save() }
-            .onChange(of: store.settings.useSerifFont) { _ in store.save() }
+            .onChange(of: store.settings.readerFont) { _ in store.save() }
+            .onChange(of: store.settings.uiFont) { _ in store.save() }
+            .onChange(of: store.settings.amoledBlack) { _ in store.save() }
+            .onChange(of: store.settings.showShelfBadges) { _ in store.save() }
             .onChange(of: store.settings.fontSize) { _ in store.save() }
+            .onChange(of: store.settings.isBoldText) { _ in store.save() }
+            .onChange(of: store.settings.horizontalPaging) { _ in store.save() }
+            .onChange(of: store.settings.bionicReading) { _ in store.save() }
+            .onChange(of: store.settings.keepScreenOn) { _ in store.save() }
             .onChange(of: store.settings.ttsRate) { _ in store.save() }
+            .onChange(of: store.settings.ttsPitch) { _ in store.save() }
             .onChange(of: store.settings.ttsVoiceId) { _ in store.save() }
+            .onChange(of: store.settings.ttsMultiLang) { _ in store.save() }
+            .onChange(of: store.settings.translateTargetLang) { _ in store.save() }
+            .fileImporter(
+                isPresented: $showFontPicker,
+                allowedContentTypes: [.data, .item],
+                allowsMultipleSelection: false
+            ) { result in
+                if case .success(let urls) = result, let url = urls.first {
+                    do {
+                        let name = try store.importCustomFont(from: url)
+                        fontMessage = "Đã nạp font: \(name)"
+                    } catch {
+                        fontMessage = error.localizedDescription
+                    }
+                }
+            }
+            .alert("Font chữ", isPresented: Binding(get: { fontMessage != nil }, set: { if !$0 { fontMessage = nil } })) {
+                Button("Đóng", role: .cancel) {}
+            } message: {
+                Text(fontMessage ?? "")
+            }
         }
     }
 }
