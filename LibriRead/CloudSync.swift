@@ -129,9 +129,8 @@ final class CloudSync: ObservableObject {
                 self.message = "Lỗi đồng bộ: \(err.localizedDescription)"
                 return
             }
-            let docs: [(String, [String: Any])] = (snap?.documents ?? []).compactMap { d in
-                guard let data = d.data() else { return nil }
-                return (d.documentID, data)
+            let docs: [(String, [String: Any])] = (snap?.documents ?? []).map { d in
+                (d.documentID, d.data())
             }
             self.applySnapshot(docs)
             self.message = "Đã đồng bộ"
@@ -169,9 +168,8 @@ final class CloudSync: ObservableObject {
         let col = Firestore.firestore().collection("users").document(uid).collection("progress")
         listener = col.addSnapshotListener { [weak self] snapshot, _ in
             guard let self = self, let snapshot = snapshot else { return }
-            let docs: [(String, [String: Any])] = snapshot.documents.compactMap { d in
-                guard let data = d.data() else { return nil }
-                return (d.documentID, data)
+            let docs: [(String, [String: Any])] = snapshot.documents.map { d in
+                (d.documentID, d.data())
             }
             self.applySnapshot(docs)
         }
@@ -306,8 +304,8 @@ final class CloudSync: ObservableObject {
         defer { try? handle.close() }
         var hasher = SHA256()
         while true {
-            guard let chunk = try? handle.read(upToCount: 1 << 20), let data = chunk, !data.isEmpty else { break }
-            hasher.update(data: data)
+            guard let chunk = try? handle.read(upToCount: 1 << 20), !chunk.isEmpty else { break }
+            hasher.update(data: chunk)
         }
         let digest = hasher.finalize()
         return digest.prefix(12).map { String(format: "%02x", $0) }.joined()
