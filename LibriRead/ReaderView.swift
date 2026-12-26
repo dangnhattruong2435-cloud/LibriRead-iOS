@@ -796,6 +796,30 @@ struct ReaderView: View {
                     quickTile(icon: "moon.zzz.fill", label: "Tắt màn")
                 }
             }
+
+            if store.settings.ttsEngine == "GOOGLE" {
+                Button {
+                    if chapters.indices.contains(currentUnit) {
+                        tts.cacheChapterOffline(paragraphs: chapters[currentUnit].paragraphs)
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        if tts.isCachingChapter {
+                            ProgressView().scaleEffect(0.8)
+                            Text("Đang tải offline: \(Int(tts.cacheProgress * 100))%")
+                        } else {
+                            Image(systemName: "arrow.down.circle.fill")
+                            Text(tts.statusNote.contains("✓") ? tts.statusNote : "Tải Google TTS chương này để nghe offline")
+                        }
+                    }
+                    .font(.caption.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                    .background(kTealBar.opacity(0.22))
+                    .cornerRadius(10)
+                }
+                .disabled(tts.isCachingChapter)
+            }
         }
         .padding(20)
         .presentationDetents([.large, .medium])

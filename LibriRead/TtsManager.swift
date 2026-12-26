@@ -24,6 +24,15 @@ final class TtsManager: NSObject, ObservableObject, AVSpeechSynthesizerDelegate,
     @Published var stopAtEndOfChapter = false
     @Published var availableVoices: [AVSpeechSynthesisVoice] = []
     @Published var statusNote: String = ""
+    @Published var isCachingChapter = false
+    @Published var cacheProgress: Double = 0.0
+
+    private let ttsCacheDir: URL = {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let dir = docs.appendingPathComponent("tts_cache", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }()
 
     private let synthesizer = AVSpeechSynthesizer()
     private var currentUtterance: AVSpeechUtterance? = nil
@@ -328,7 +337,58 @@ final class TtsManager: NSObject, ObservableObject, AVSpeechSynthesizerDelegate,
         return URL(string: "https://translate.googleapis.com/translate_tts?ie=UTF-8&client=tw-ob&tl=\(lang)&q=\(encoded)")
     }
 
+    private func cacheFileURL(for chunk: String) -> URL {
+        // Stable deterministic FNV-1a 64-bit hash for disk cache filenames
+        var hash: UInt64 = 14695981039346656037
+        for byte in chunk.utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 1099511628211
+        }
+        return ttsCacheDir.appendingPathComponent(String(format: "%016llx.mp3", hash))
+    }
+
+    func cacheChapterOffline(paragraphs: [String]) {
+        guard !isCachingChapter else { return }
+        let allChunks = paragraphs.flatMap { splitIntoGoogleChunks($0) }
+        guard !allChunks.isEmpty else { return }
+
+        isCachingChapter = true
+        cacheProgress = 0.0
+        statusNote = "Đang tải audio offline..."
+
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self = self else { return }
+            let group = DispatchGroup()
+            var done = 0
+            let total = allChunks.count
+            let lock = NSLock()
+
+            for chunk in allChunks {
+                let diskURL = self.cacheFileURL(for: chunk)
+                if FileManager.default.fileExists(atPath: diskURL.path) {
+                    lock.lock(); done += 1; let prog = Double(done) / Double(total); lock.unlock()
+                    DispatchQueue.main.async { self.cacheProgress = prog }
+                    continue
+                }
+                group.enter()
+                self.fetchGoogleAudio(chunk: chunk) { _ in
+                    lock.lock(); done += 1; let prog = Double(done) / Double(total); lock.unlock()
+                    DispatchQueue.main.async { self.cacheProgress = prog }
+                    group.leave()
+                }
+                Thread.sleep(forTimeInterval: 0.08) // gentle pacing to avoid Google rate-limits
+            }
+            group.wait()
+            DispatchQueue.main.async {
+                self.isCachingChapter = false
+                self.cacheProgress = 1.0
+                self.statusNote = "Đã lưu offline chương này ✓"
+            }
+        }
+    }
+
     private func fetchGoogleAudio(chunk: String, completion: @escaping (Data?) -> Void) {
+        // 1. In-memory cache
         prefetchLock.lock()
         if let cached = prefetchedData[chunk] {
             prefetchLock.unlock()
@@ -337,6 +397,17 @@ final class TtsManager: NSObject, ObservableObject, AVSpeechSynthesizerDelegate,
         }
         prefetchLock.unlock()
 
+        // 2. Persistent disk cache (plays Google TTS 100% offline!)
+        let diskURL = cacheFileURL(for: chunk)
+        if let diskData = try? Data(contentsOf: diskURL), diskData.count > 200 {
+            prefetchLock.lock()
+            prefetchedData[chunk] = diskData
+            prefetchLock.unlock()
+            completion(diskData)
+            return
+        }
+
+        // 3. Download online and store to both memory & disk
         guard let url = googleTtsURL(for: chunk) else {
             completion(nil)
             return
@@ -348,8 +419,9 @@ final class TtsManager: NSObject, ObservableObject, AVSpeechSynthesizerDelegate,
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
             if code == 200, let d = data, d.count > 200 {
                 if let self = self {
+                    try? d.write(to: diskURL, options: .atomic)
                     self.prefetchLock.lock()
-                    if self.prefetchedData.count > 24 { self.prefetchedData.removeAll() }
+                    if self.prefetchedData.count > 32 { self.prefetchedData.removeAll() }
                     self.prefetchedData[chunk] = d
                     self.prefetchLock.unlock()
                 }
