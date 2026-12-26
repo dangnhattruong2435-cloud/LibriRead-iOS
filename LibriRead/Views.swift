@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import UniformTypeIdentifiers
 
 let kTealBar = Color(hex: 0x095262)
@@ -484,6 +485,9 @@ struct LibraryView: View {
 
     @ViewBuilder
     private func bookContextMenu(_ book: BookItem) -> some View {
+        ShareLink(item: store.fileURL(for: book)) {
+            Label("Chia sẻ tới Zalo, Telegram…", systemImage: "square.and.arrow.up")
+        }
         Button { collectionBook = book } label: { Label("Bộ sưu tập", systemImage: "folder") }
         Button { store.updateStatus(bookId: book.id, status: .finished) } label: { Label("Đánh dấu Đã đọc", systemImage: "checkmark.circle") }
         Button { store.updateStatus(bookId: book.id, status: .unread) } label: { Label("Đặt lại Chưa đọc", systemImage: "arrow.counterclockwise") }
